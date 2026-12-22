@@ -43,9 +43,10 @@
   they do not hold up the rest). When every online, living member
   has both buffs, "RAID BUFFED" is printed in your chat window.
 
-  The Rebuff button under the status icons (also visible when the window is
-  collapsed) puts everything back after a death. Every press does the next
-  missing step, and the button names that step:
+  The Rebuff icon in the header (between Healthstone and Soul Shards, also
+  visible when the window is collapsed) puts everything back after a death.
+  Every press does the next missing step. The tooltip names that step, and the
+  icon goes dark when there is nothing left to do:
     1. Demon Armor
     2. create the stone shown in the header, unless one is in your bags
     3. use that stone
@@ -55,7 +56,7 @@
   put /wf buffs rebuff in a macro.
 
   /wf buffs                  toggle window
-  /wf buffs rebuff           the same as pressing the Rebuff button
+  /wf buffs rebuff           the same as clicking the Rebuff icon
   /wf buffs more             show/hide the extras (same as the button)
   /wf buffs item <name>      also track any bag item whose name contains <name>
                              (e.g. /wf buffs item voidstone)
@@ -1120,7 +1121,14 @@ function M:UpdateStatusIcons(active)
     if hs.count > 0 and cd <= 0 then
       text, ready = tostring(hs.count), true
     elseif hs.count > 0 then
-      text, ready = WF.FormatTime(cd), false
+      -- "1:32": the longer "1m 32s" would run into the next icon
+      local s = math.ceil(cd)
+      if s >= 60 then
+        text = string.format("%d:%02d", math.floor(s / 60), math.mod(s, 60))
+      else
+        text = s .. "s"
+      end
+      ready = false
     else
       text, ready = "0", false
     end
@@ -1833,7 +1841,7 @@ function M:Scan()
   self:CheckSoulReady()   -- Soulstone cooldown ran out? sound + reminder window
 
   self:UpdateStatusIcons(active)   -- header icons (pet, demon, buffs, shards)
-  self:UpdateRebuffButton()
+  self:UpdateRebuffIcon()
 end
 
 -- scan what is due, then draw if the window is showing this module
@@ -1867,12 +1875,15 @@ function M:OnLoad()
   self.tip:SetOwner(WorldFrame, "ANCHOR_NONE")
   self:HookCasts()
 
-  -- status icons in the core window header, in this order
-  self.indDA = WF:CreateStatusIcon("Demon Armor")
-  self.indSac = WF:CreateStatusIcon("Sacrifice")
-  self.indStone = WF:CreateStatusIcon("Stone")
-  self.indHS = WF:CreateStatusIcon("Healthstone")
-  self.indShard = WF:CreateStatusIcon("Soul Shards")
+  -- status icons in the core window header, in this order. The slot widths
+  -- add up to the 256 pixels before the cog
+  self.indDA = WF:CreateStatusIcon("Demon Armor", 42)
+  self.indSac = WF:CreateStatusIcon("Sacrifice", 47)
+  self.indStone = WF:CreateStatusIcon("Stone", 51)
+  self.indHS = WF:CreateStatusIcon("Healthstone", 46)
+  self.indRebuff = WF:CreateStatusIcon("Rebuff", 25)
+  self.indShard = WF:CreateStatusIcon("Soul Shards", 45)
+  self.indRebuff.onClick = function() M:Rebuff() end
 
   -- Demon Armor and the latest stone act like their lines in the list.
   -- the sacrifice icon has no line in the list: left-click summons your most
@@ -2349,10 +2360,11 @@ function M:SacClick(mouse)
 end
 
 ----------------------------------------------------------------------
--- Rebuff button: each press does the next missing step (see the top of the
+-- Rebuff icon: each press does the next missing step (see the top of the
 -- file). The step is worked out from what is missing right now, so it does not
 -- matter where you start or which steps you did yourself.
 ----------------------------------------------------------------------
+local REBUFF_ICON = "Interface\\Icons\\Spell_Holy_Resurrection"
 local REBUFF_SETTLE = 2   -- seconds a finished step gets to show its result
 
 -- Returns the next step { order, label, spell | item }, or nil when nothing can
@@ -2427,19 +2439,22 @@ function M:NextRebuff()
   return nil, skipped
 end
 
-function M:UpdateRebuffButton()
+-- the Rebuff icon: bright while there is a step to do, dark when there is none
+function M:UpdateRebuffIcon()
   local step, skipped = self:NextRebuff()
-  local label = "Rebuff: done"
-  local tip = "Everything is up."
+  local tip
   if step then
-    label = "Rebuff: " .. step.label
-    tip = "Each click does the next missing step:\nDemon Armor, stone, demon, Demonic Sacrifice"
+    tip = "Rebuff: " .. step.label .. "\nEach click does the next missing step"
   elseif table.getn(skipped) > 0 then
-    label = "Rebuff: incomplete"
-    tip = "Nothing left to cast."
+    tip = "Rebuff: nothing left to cast"
+  else
+    tip = "Rebuff: done"
   end
   for i = 1, table.getn(skipped) do tip = tip .. "\nSkipped: " .. skipped[i] end
-  WF:SetHeaderButton(label, tip, M.RebuffClick)
+  self.indRebuff:Set(step ~= nil, "", REBUFF_ICON, tip)
+  local c = step and 1 or 0.35
+  self.indRebuff.icon:SetVertexColor(c, c, c)
+  WF:SetStatusIconShown(self.indRebuff, true)
 end
 
 function M:Rebuff()
@@ -2484,8 +2499,6 @@ function M:Rebuff()
     CastKnown(step.spell)
   end
 end
-
-function M.RebuffClick() M:Rebuff() end
 
 -- keeps track of how the last step ended; a failed one can be retried at once
 function M:RebuffCastEvent(event)
@@ -2685,13 +2698,13 @@ function M:OnDisable()
   self.castUntil = nil
   self.raidCast = nil
   self.rebuffLast = nil
-  WF:SetHeaderButton(nil)
   if self.indDA then
     WF:SetStatusIconShown(self.indDA, false)
     WF:SetStatusIconShown(self.indHS, false)
     WF:SetStatusIconShown(self.indSac, false)
     WF:SetStatusIconShown(self.indStone, false)
     WF:SetStatusIconShown(self.indShard, false)
+    WF:SetStatusIconShown(self.indRebuff, false)
   end
 end
 
