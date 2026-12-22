@@ -15,7 +15,9 @@
                      stone in your bags, left-click and right-click both use
                      it on that player. If you have none, left-click creates
                      one. There is no way to soulstone yourself from this
-                     addon.
+                     addon. While the Soulstone is on cooldown, a click also
+                     tells your raid or party the minutes left and the server
+                     time.
     * Spellstone / Firestone - creates one if missing
     * Voidstone / Felstone   - uses the item from your bags (left-click or
                      right-click); if you have none, left-click creates one
@@ -654,13 +656,24 @@ function M:IconClick(btn, mouse)
     return
   end
 
+  -- Soulstone on cooldown: a click says how long it still takes. A left-click
+  -- without a stone in the bags still goes on to create one.
+  if btn.key == "Soulstone" then
+    local left = self:SoulstoneLeft()
+    if left > 0 then self:AnnounceSoulstoneCooldown(left) end
+  end
+
   if mouse == "RightButton" then
     if btn.rightRaid then
       -- Unending Breath / Detect Invisibility: buff the group
       self:BuffRaid(btn.rightRaid)
     elseif btn.rightSpell then
       -- Healthstone line: Ritual of Souls
-      CastKnown(btn.rightSpell)
+      if btn.rightSpell == ROS_SPELL then
+        self:CastRitual()
+      else
+        CastKnown(btn.rightSpell)
+      end
     elseif btn.rightAction then
       -- Voidstone / Felstone: use the item
       self:RunAction(btn.rightAction)
@@ -2035,6 +2048,9 @@ function M:OptionsSoulstone(parent, y)
   y = WF:AddCheck(parent, y, "Announce in /raid (or /party)",
     function() return M.db.ssRaid ~= false end,
     function(on) M.db.ssRaid = on end)
+  y = WF:AddCheck(parent, y, "Click on cooldown: tell /raid (or /party)",
+    function() return M.db.ssCdAnnounce ~= false end,
+    function(on) M.db.ssCdAnnounce = on end)
 
   local help = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
   help:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
@@ -2115,7 +2131,7 @@ end
 function M:HealthstoneClick(mouse)
   if mouse == "RightButton" then
     if WF:GetSpellIndex(ROS_SPELL) then
-      CastKnown(ROS_SPELL)
+      self:CastRitual()
     else
       WF:Print("You have not learned " .. ROS_SPELL .. ".")
     end
@@ -2337,22 +2353,48 @@ end
 
 -- /raid (or /party) line when Ritual of Souls is tried on cooldown; without a
 -- group the line is only printed for you.
-local ROS_CD_REPEAT = 5   -- seconds between two of these lines
+local CD_REPEAT = 5   -- seconds between two cooldown lines of the same kind
 
 function M:AnnounceRitualCooldown(left)
   if self.db.rosCdAnnounce == false then return end
-  if not WF:Due(self, "tRosCd", ROS_CD_REPEAT) then return end
+  if not WF:Due(self, "tRosCd", CD_REPEAT) then return end
   local text = ROS_SPELL .. " is on cooldown: " .. WF.FormatTime(left) .. " left."
   if not WF:SendGroup(text) then WF:Print(text) end
 end
 
--- The game's "not ready yet" error does not say which spell it is about, so the
+-- A click on Ritual of Souls in this window: on cooldown it only says so.
+function M:CastRitual()
+  local left = WF:GetSpellCooldownLeft(ROS_SPELL)
+  if left > 0 then
+    self:AnnounceRitualCooldown(left)
+  else
+    CastKnown(ROS_SPELL)
+  end
+end
+
+-- /raid (or /party) line when the Soulstone line is clicked on cooldown
+function M:AnnounceSoulstoneCooldown(left)
+  if self.db.ssCdAnnounce == false then return end
+  if not WF:Due(self, "tSsCd", CD_REPEAT) then return end
+  local text = "Next Soulstone in " .. math.ceil(left / 60) .. " min. Server time: "
+               .. ServerTimeText(0) .. "."
+  if not WF:SendGroup(text) then WF:Print(text) end
+end
+
+-- Casts from outside this window (action bars, macros, the spellbook):
+-- the game's "not ready yet" error does not say which spell it is about, so the
 -- cast functions are watched instead. isRitual() is only asked while the ritual
 -- is on cooldown, which is read BEFORE the cast: a cast that works is silent.
 local function CheckRitualTry(isRitual)
   if not M.running then return end
-  local left = WF:GetSpellCooldownLeft(ROS_SPELL)
-  if left > 0 and isRitual() then M:AnnounceRitualCooldown(left) end
+  -- an error in here must never stop the player's own cast
+  local ok, err = pcall(function()
+    local left = WF:GetSpellCooldownLeft(ROS_SPELL)
+    if left > 0 and isRitual() then M:AnnounceRitualCooldown(left) end
+  end)
+  if not ok and WF:Due(M, "tHookErr", 30) then
+    WF:Print("Ritual of Souls cooldown check failed: " .. tostring(err))
+  end
 end
 
 function M:HookCasts()
