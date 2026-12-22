@@ -1147,6 +1147,17 @@ function WF:InitDB()
     if db.mod[key].enabled == nil then db.mod[key].enabled = true end
     self.modules[key].db = db.mod[key]
   end
+
+  -- per-character data (cooldowns, last demon...): mod.cdb. Settings stay
+  -- account-wide in mod.db.
+  if not WarlockFamiliarCharDB then WarlockFamiliarCharDB = {} end
+  local cdb = WarlockFamiliarCharDB
+  if not cdb.mod then cdb.mod = {} end
+  for i = 1, table.getn(self.order) do
+    local key = self.order[i]
+    if not cdb.mod[key] then cdb.mod[key] = {} end
+    self.modules[key].cdb = cdb.mod[key]
+  end
 end
 
 function WF:IsWarlock()

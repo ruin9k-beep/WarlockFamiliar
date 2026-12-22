@@ -227,8 +227,11 @@ function M:Scan()
     self.noMana = {}
     if self.usableApi then
       for i = 1, table.getn(PETS) do
-        local _, oom = IsSpellUsable(PETS[i].spell)
-        if oom == 1 then self.noMana[PETS[i].spell] = true end
+        -- a spell name must be in your spellbook for this call
+        if WF:GetSpellIndex(PETS[i].spell) then
+          local _, oom = IsSpellUsable(PETS[i].spell)
+          if oom == 1 then self.noMana[PETS[i].spell] = true end
+        end
       end
     end
 
