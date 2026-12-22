@@ -73,6 +73,11 @@
     ind:Set(isActive, "DA", iconTexture, "tooltip text")
     ind.onClick = function(mouse) ... end   -- optional; mouse = "LeftButton" / "RightButton"
 
+    -- one full-width button can sit under the status icons, also visible when
+    -- the window is collapsed. The header grows while it is shown:
+    WF:SetHeaderButton("Label", "tooltip text", function() ... end)
+    WF:SetHeaderButton(nil)   -- hides it
+
   Then add the file to WarlockFamiliar.toc.
 ]]
 
@@ -102,7 +107,8 @@ WF.CONTENT_W = MAIN_W - 2 * WF.PAD   -- width between the side margins
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- the Engineering profession icon (a cog); it ships with every 1.12 client
 local OPTIONS_ICON = "Interface\\Icons\\Trade_Engineering"
-local headerH = HEADER_H  -- header height (fixed)
+local HEADER_BTN_Y = 60    -- top of the optional header button, under the status icons
+local headerH = HEADER_H  -- current header height: taller while the header button is shown
 
 ----------------------------------------------------------------------
 -- client mods (optional): SuperWoW and Nampower add extra Lua functions.
@@ -363,6 +369,14 @@ function WF:BuildMain()
 
   f.head, f.divider, f.shade = head, divider, shade
 
+  -- optional full-width button under the status icons (see WF:SetHeaderButton)
+  local hb = self:CreateButton(f, "", self.CONTENT_W, self.BTN_H)
+  hb:SetPoint("TOPLEFT", f, "TOPLEFT", self.PAD, -HEADER_BTN_Y)
+  hb:SetScript("OnClick", function() this.onClick() end)
+  self:SetTooltip(hb, "")
+  hb:Hide()
+  f.headerBtn = hb
+
   f:SetMovable(true)
   f:EnableMouse(true)
   f:SetClampedToScreen(true)
@@ -551,7 +565,7 @@ function WF:ResizeMain()
     m:SetHeight(headerH + COLLAPSED_PAD)
     return
   end
-  m.head:SetHeight(HEADER_H)
+  m.head:SetHeight(headerH)
   m.divider:Show()
   m.shade:Show()
   local mod = self.activeMod
@@ -627,6 +641,47 @@ function WF:LayoutHeader()
       n = n + 1
     end
   end
+end
+
+-- Shows the full-width header button with this label, or hides it (label nil).
+-- The header grows to make room, and everything below it moves along.
+function WF:SetHeaderButton(label, tip, onClick)
+  local m = self.main
+  if not m then return end
+  local b = m.headerBtn
+  if label then
+    if b.label ~= label then
+      b.label = label
+      b:SetText(label)
+    end
+    b.tooltipText = tip or label
+    b.onClick = onClick
+    b:Show()
+  else
+    b:Hide()
+  end
+
+  local h = HEADER_H
+  if label then h = HEADER_BTN_Y + self.BTN_H + 6 end
+  if h == headerH then return end
+  headerH = h
+  for _, t in pairs({ m.divider, m.shade }) do
+    local y = -h
+    if t == m.shade then y = y - 2 end
+    t:ClearAllPoints()
+    t:SetPoint("TOPLEFT", m, "TOPLEFT", 0, y)
+    t:SetPoint("TOPRIGHT", m, "TOPRIGHT", 0, y)
+  end
+  for _, mod in pairs(self.modules) do self:PlaceContent(mod) end
+  if self.optionsMod then self:PlaceContent(self.optionsMod) end
+  self:ResizeMain()
+end
+
+-- puts a content frame directly under the header
+function WF:PlaceContent(mod)
+  if not mod.frame then return end
+  mod.frame:ClearAllPoints()
+  mod.frame:SetPoint("TOPLEFT", self.main, "TOPLEFT", 0, -headerH)
 end
 
 -- changes a module's content height (and the window's, if it is shown)
