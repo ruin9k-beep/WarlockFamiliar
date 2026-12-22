@@ -35,7 +35,10 @@
 
   Right-clicking the Unending Breath or Detect Invisibility icon casts that
   buff on the next in-range raid/party member who does not have it yet. Keep
-  right-clicking to work through the group. When every online, living member
+  right-clicking to work through the group. A click during the global cooldown
+  or another cast does nothing, and a member whose cast failed stays next in
+  line (out of sight or out of range: they are retried a few seconds later, so
+  they do not hold up the rest). When every online, living member
   has both buffs, "RAID BUFFED" is printed in your chat window.
 
   /wf buffs                  toggle window
@@ -149,6 +152,8 @@ local M = WF:RegisterModule("buffs", {
   interval = 0.2,
   events = { "BAG_UPDATE", "BAG_UPDATE_COOLDOWN", "UNIT_INVENTORY_CHANGED",
              "PLAYER_AURAS_CHANGED", "SPELLCAST_START", "SPELLCAST_CHANNEL_START",
+             "SPELLCAST_STOP", "SPELLCAST_FAILED", "SPELLCAST_INTERRUPTED",
+             "SPELLCAST_DELAYED", "UI_ERROR_MESSAGE",
              "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" },
 })
 
@@ -376,6 +381,7 @@ end
 -- raid buffing: Unending Breath / Detect Invisibility on group members
 ----------------------------------------------------------------------
 local RECENT_SECS = 6  -- don't re-target a member while our cast is landing
+local FAIL_WAIT = 1.5  -- an error this soon after a group-buff cast is about that cast
 local CHECK_DELAY = 4  -- seconds after a raid-buff cast before checking for "RAID BUFFED"
 
 -- Casts `spell` on a specific unit without permanently changing your
@@ -535,10 +541,51 @@ function M:AllBuffed(members)
   return any
 end
 
+-- errors about the member rather than about you: skip them for a few seconds
+local function IsMemberError(msg)
+  if not msg then return false end
+  if msg == SPELL_FAILED_LINE_OF_SIGHT or msg == SPELL_FAILED_OUT_OF_RANGE
+     or msg == SPELL_FAILED_AURA_BOUNCED then
+    return true
+  end
+  local lower = string.lower(msg)
+  return string.find(lower, "line of sight", 1, true) ~= nil
+         or string.find(lower, "out of range", 1, true) ~= nil
+         or string.find(lower, "more powerful spell", 1, true) ~= nil
+end
+
+-- The game refused a cast. If that was our group buff, the member was not
+-- buffed: forget the cast, so the next click tries them again. `msg` is the
+-- error text (nil from SPELLCAST_FAILED, which can come before or after it).
+function M:RaidCastFailed(msg)
+  local c = self.raidCast
+  if not c then return end
+  if GetTime() - c.t > FAIL_WAIT then
+    self.raidCast = nil
+    return
+  end
+  c.failed = true
+  self.checkAt = nil
+  lastCastAt = 0            -- nothing was cast, so our own GCD guard is off
+  if msg and IsMemberError(msg) then
+    self.recent[c.key] = c.t
+  else
+    self.recent[c.key] = nil
+  end
+  if msg then self.raidCast = nil end
+end
+
 -- Casts buff `b` on the first in-range group member who lacks it.
 function M:BuffRaid(b)
-  -- too early to cast: ignore the click, so nobody is marked as buffed
-  if OnGcd(FirstKnownSpell(b.spells)) then return end
+  -- impossible to cast now (global cooldown, or another spell is being cast):
+  -- ignore the click, so nobody is marked as buffed
+  local known = FirstKnownSpell(b.spells)
+  if OnGcd(known) then return end
+  if self.castUntil and GetTime() < self.castUntil then return end
+  if self:OutOfMana(known) then
+    WF:Print("Not enough mana for " .. known .. ".")
+    return
+  end
 
   -- group scans read every member's buffs: at most once a second
   if not WF:Due(self, "tRaid", 1) then return end
@@ -570,8 +617,12 @@ function M:BuffRaid(b)
   end
 
   if target then
-    self.recent[target.name .. ":" .. b.key] = now
+    -- noted before the cast: the game can refuse it right inside the call
+    local cast = { key = target.name .. ":" .. b.key, t = now }
+    self.recent[cast.key] = now
+    self.raidCast = cast
     CastOnUnit(castName, target.unit)
+    if cast.failed then return end
     WF:Print(b.label .. " -> " .. target.name)
     self.checkAt = now + CHECK_DELAY
     return
@@ -2382,7 +2433,17 @@ function M:OnEvent(event, a1, a2)
       self:DetectSacrifice()
     end
     self.aurasDirty = true   -- rescanned on the next update
+  elseif event == "UI_ERROR_MESSAGE" then
+    self:RaidCastFailed(a1)
+  elseif event == "SPELLCAST_FAILED" then
+    self:RaidCastFailed()
+  elseif event == "SPELLCAST_STOP" or event == "SPELLCAST_INTERRUPTED" then
+    self.castUntil = nil
+  elseif event == "SPELLCAST_DELAYED" then
+    if self.castUntil then self.castUntil = self.castUntil + (a1 or 0) / 1000 end
   elseif event == "SPELLCAST_START" then
+    -- a2 = cast time in milliseconds; the end is normally reported by an event
+    self.castUntil = GetTime() + (a2 or 0) / 1000 + 0.5
     if a1 == ROS_SPELL then
       self:AnnounceRitual()
     elseif a1 == SS_CAST then
@@ -2404,6 +2465,8 @@ function M:OnDisable()
   if self.promptFrame then self.promptFrame:Hide() end
   self.sacWas = nil
   self.prevStone = nil
+  self.castUntil = nil
+  self.raidCast = nil
   if self.indDA then
     WF:SetStatusIconShown(self.indDA, false)
     WF:SetStatusIconShown(self.indHS, false)
