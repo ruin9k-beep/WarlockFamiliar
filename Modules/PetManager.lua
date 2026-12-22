@@ -47,7 +47,8 @@ local M = WF:RegisterModule("pets", {
   title = "Pet Manager",
   short = "Pets",
   minLevel = 1,
-  interval = 0.5,
+  interval = 0.2,
+  events = { "BAG_UPDATE", "PLAYER_AURAS_CHANGED" },
 })
 
 M.rows = {}
@@ -190,22 +191,18 @@ function M:Draw()
 end
 
 ----------------------------------------------------------------------
--- scanning (rate limited; Draw only reads what is cached here)
---   once every 2 seconds : bags (one pass) and spell cooldowns
---   once a second        : the sacrifice buff and the current pet
+-- scanning (Draw only reads what is cached here)
+--   every update         : spell cooldowns, mana and the current pet
+--   when they change     : bags (one pass) and the sacrifice buff, with a
+--                          fallback scan every 2 seconds / every second
 ----------------------------------------------------------------------
 function M:Scan()
-  if WF:Due(self, "tSlow", 2) or not self.counts then
+  if self.bagsDirty or not self.counts or WF:Due(self, "tBags", 2) then
+    self.bagsDirty = nil
     self.counts = WF:CountItemIds(self.itemIds)
+  end
 
-    -- cooldowns as absolute end times, so timers stay exact between scans
-    local now = GetTime()
-    self.cdEnd = {}
-    for i = 1, table.getn(PETS) do
-      self.cdEnd[PETS[i].spell] = now + WF:GetSpellCooldownLeft(PETS[i].spell)
-    end
-    self.cdEnd[SAC_SPELL] = now + WF:GetSpellCooldownLeft(SAC_SPELL)
-
+  if WF:Due(self, "tSlow", 2) or not self.cost then
     -- mana costs (they only change with talents/ranks); skipped when
     -- Nampower can answer "out of mana?" directly
     self.usableApi = WF.HasNampower()
@@ -218,34 +215,50 @@ function M:Scan()
     end
   end
 
-  if WF:Due(self, "tFast", 1) or not self.fastDone then
-    self.fastDone = true
+  -- cooldowns, as absolute end times
+  local now = GetTime()
+  self.cdEnd = self.cdEnd or {}
+  for i = 1, table.getn(PETS) do
+    self.cdEnd[PETS[i].spell] = now + WF:GetSpellCooldownLeft(PETS[i].spell)
+  end
+  self.cdEnd[SAC_SPELL] = now + WF:GetSpellCooldownLeft(SAC_SPELL)
 
-    self.mana = UnitMana("player")
+  self.mana = UnitMana("player")
 
-    -- Nampower: IsSpellUsable(spell) returns usable, outOfMana
-    self.noMana = {}
-    if self.usableApi then
-      for i = 1, table.getn(PETS) do
-        -- a spell name must be in your spellbook for this call
-        if WF:GetSpellIndex(PETS[i].spell) then
-          local _, oom = IsSpellUsable(PETS[i].spell)
-          if oom == 1 then self.noMana[PETS[i].spell] = true end
-        end
+  -- Nampower: IsSpellUsable(spell) returns usable, outOfMana
+  self.noMana = {}
+  if self.usableApi then
+    for i = 1, table.getn(PETS) do
+      -- a spell name must be in your spellbook for this call
+      if WF:GetSpellIndex(PETS[i].spell) then
+        local _, oom = IsSpellUsable(PETS[i].spell)
+        if oom == 1 then self.noMana[PETS[i].spell] = true end
       end
     end
+  end
 
+  if self.aurasDirty or WF:Due(self, "tSac", 1) then
+    self.aurasDirty = nil
     local sac, left = self:ScanSacrifice()
     self.sac = sac
-    if sac then self.sacEnd = GetTime() + (left or 0) else self.sacEnd = nil end
+    if sac then self.sacEnd = now + (left or 0) else self.sacEnd = nil end
+  end
 
-    if UnitExists("pet") then
-      self.petName = UnitName("pet")
-      self.petFamily = UnitCreatureFamily("pet")
-    else
-      self.petName = nil
-      self.petFamily = nil
-    end
+  if UnitExists("pet") then
+    self.petName = UnitName("pet")
+    self.petFamily = UnitCreatureFamily("pet")
+  else
+    self.petName = nil
+    self.petFamily = nil
+  end
+end
+
+-- events only mark what changed; the next update rescans it
+function M:OnEvent(event)
+  if event == "BAG_UPDATE" then
+    self.bagsDirty = true
+  elseif event == "PLAYER_AURAS_CHANGED" then
+    self.aurasDirty = true
   end
 end
 

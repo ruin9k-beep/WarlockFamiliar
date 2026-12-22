@@ -106,8 +106,8 @@ local M = WF:RegisterModule("summon", {
   title = "Summon Manager",
   short = "Summon",
   minLevel = 20,
-  interval = 0.5,
-  events = { "SPELLCAST_START", "SPELLCAST_CHANNEL_START", "SPELLCAST_CHANNEL_STOP",
+  interval = 0.2,
+  events = { "BAG_UPDATE", "SPELLCAST_START", "SPELLCAST_CHANNEL_START", "SPELLCAST_CHANNEL_STOP",
              "SPELLCAST_FAILED", "SPELLCAST_INTERRUPTED", "UI_ERROR_MESSAGE",
              "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_PARTY", "CHAT_MSG_RAID",
              "CHAT_MSG_RAID_LEADER", "CHAT_MSG_WHISPER", "PLAYER_TARGET_CHANGED" },
@@ -195,7 +195,7 @@ local function Short(text, n)
 end
 
 ----------------------------------------------------------------------
--- scanning (rate limited: the group once a second, bags every 2 seconds)
+-- scanning (the group every update, bags when they change)
 ----------------------------------------------------------------------
 -- builds one list entry and works out its state
 function M:MakeMember(name, unit, fileName, level, zone, online, dead, myZone)
@@ -282,7 +282,8 @@ function M:ScanGroup()
     -- shows on the map of your current zone, is in your zone.
     local mapOK = false
     if not (WorldMapFrame and WorldMapFrame:IsVisible()) and not IsInstanceZone(myZone) then
-      SetMapToCurrentZone()
+      -- once a second is enough, and it is an event for every map addon
+      if WF:Due(self, "tMap", 1) then SetMapToCurrentZone() end
       mapOK = true
     end
     for i = 1, GetNumPartyMembers() do
@@ -348,13 +349,12 @@ function M:UpdateRequests()
 end
 
 function M:Scan()
-  if WF:Due(self, "tSlow", 2) or not self.shards then
+  if self.bagsDirty or not self.shards or WF:Due(self, "tSlow", 2) then
+    self.bagsDirty = nil
     self.shards = WF:CountItemId(SHARD_ID)
   end
-  if WF:Due(self, "tGroup", 1) or not self.members then
-    self.members = self:ScanGroup()
-    self:UpdateRequests()
-  end
+  self.members = self:ScanGroup()
+  self:UpdateRequests()
 end
 
 -- the members on the 123 list, oldest request first
@@ -587,7 +587,7 @@ local function WhyNot(m)
   return m.state
 end
 
--- runs every update (also with the window closed or collapsed)
+-- runs twice a second at most (also with the window closed or collapsed)
 function M:AutoTick()
   if not self.db.auto123 then return end
   if GetNumRaidMembers() == 0 and GetNumPartyMembers() == 0 then return end
@@ -739,6 +739,10 @@ function M:CheckAttempt()
 end
 
 function M:OnEvent(event, a1, a2)
+  if event == "BAG_UPDATE" then
+    self.bagsDirty = true   -- recounted on the next update
+    return
+  end
   if string.sub(event, 1, 9) == "CHAT_MSG_" and a2 and a2 ~= UnitName("player")
      and HasRequest(a1) and not FindUnit(a2) then
     self:Note(a2 .. " typed 123 but is not in your group.")
@@ -1080,8 +1084,11 @@ end
 
 function M:OnUpdate()
   self:CheckAttempt()
-  local ok, err = pcall(self.AutoTick, self)
-  if not ok then self:AutoSay("error: " .. tostring(err)) end
+  -- 123 auto summon keeps its own half-second pace
+  if WF:Due(self, "tAuto", 0.5) then
+    local ok, err = pcall(self.AutoTick, self)
+    if not ok then self:AutoSay("error: " .. tostring(err)) end
+  end
   if self.frame and self.frame:IsVisible() then
     self:Refresh()
   end
