@@ -62,7 +62,7 @@ local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 local MAXROWS = 18
 local ROWH = 20
 local ICONSIZE = 16
-local BUTTON_SPACE = 28 -- extra window height when the extras button is shown
+local BUTTON_SPACE = 28 -- (button height plus a 6 pixel gap) extra window height when the extras button is shown
 
 -- Self buffs. Spell lists are ordered best-first (used for the click cast).
 -- The first entry (Demon Armor) is one of the three always-visible lines;
@@ -1776,7 +1776,7 @@ function M:Draw()
     WF:SetModuleHeight(self, 54 + extra)
   else
     self.emptyText:Hide()
-    WF:SetModuleHeight(self, 28 + n * ROWH + extra)
+    WF:SetModuleHeight(self, WF.TOP + n * ROWH + extra + WF.PAD)
   end
 end
 
@@ -1870,9 +1870,9 @@ function M:OnLoad()
 
   for i = 1, MAXROWS do
     local row = CreateFrame("Button", nil, f)
-    row:SetWidth(254)
+    row:SetWidth(WF.CONTENT_W)
     row:SetHeight(ROWH)
-    row:SetPoint("TOPLEFT", f, "TOPLEFT", 23, -4 - (i - 1) * ROWH)
+    row:SetPoint("TOPLEFT", f, "TOPLEFT", WF.PAD, -WF.TOP - (i - 1) * ROWH)
     row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
 
     row.label = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
@@ -1930,8 +1930,9 @@ function M:OnLoad()
   self.soulBtn = arrow
 
   -- show/hide the rarely used lines
-  self.moreBtn = WF:CreateButton(f, "Show extras", 130, 20)
-  self.moreBtn:SetPoint("BOTTOM", f, "BOTTOM", 0, 16)
+  local _, moreW = WF:Column(1, 2)
+  self.moreBtn = WF:CreateButton(f, "Show extras", moreW, WF.BTN_H)
+  self.moreBtn:SetPoint("BOTTOM", f, "BOTTOM", 0, WF.PAD)
   self.moreBtn:SetScript("OnClick", function() M:ToggleExtras() end)
   self.moreBtn:Hide()
 
@@ -1959,11 +1960,11 @@ function M:OptionsTracking(parent, y)
 
   -- /wf buffs item <name> | buff <name> | remove <name> | list
   local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  label:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
+  label:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
   label:SetText("Track a custom item or buff (type its exact name):")
   y = y + 22
 
-  local box = WF:AddEditBox(parent, 20, y, 236)
+  local box = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
   y = y + 28
 
   local function Run(sub)
@@ -1979,17 +1980,19 @@ function M:OptionsTracking(parent, y)
     M:OnSlash(sub .. " " .. text)
   end
 
-  WF:AddButton(parent, 18, y, 58, "Item", function() Run("item") end)
-  WF:AddButton(parent, 80, y, 58, "Buff", function() Run("buff") end)
-  WF:AddButton(parent, 142, y, 62, "Remove", function() Run("remove") end)
-  WF:AddButton(parent, 208, y, 50, "List", function()
-    if not M.running then
-      WF:Print("Buff Manager is not active.")
-      return
-    end
-    M:OnSlash("list")
-  end)
-  return M:OptionsReminder(parent, y + 8)
+  y = WF:AddButtonRow(parent, y, {
+    { "Item", function() Run("item") end },
+    { "Buff", function() Run("buff") end },
+    { "Remove", function() Run("remove") end },
+    { "List", function()
+      if not M.running then
+        WF:Print("Buff Manager is not active.")
+        return
+      end
+      M:OnSlash("list")
+    end },
+  })
+  return M:OptionsReminder(parent, y + 4)
 end
 
 -- Soulstone ready reminder (on the Buffs tab): a master switch plus the
@@ -2012,13 +2015,14 @@ function M:OptionsReminder(parent, y)
   y = WF:AddCheck(parent, y, "Play a sound when it is ready",
     function() return M.db.soulSound ~= false end,
     function(on) M.db.soulSound = on end)
-  WF:AddButton(parent, 18, y + 2, 120, "Test reminder", function()
-    PlaySound(PROMPT_SOUND)
-    M.soulPrompt = true
-    M.soulPromptTest = true
-    M:UpdateSoulPrompt()
-  end)
-  return y + 34
+  return WF:AddButtonRow(parent, y, {
+    { "Test reminder", function()
+      PlaySound(PROMPT_SOUND)
+      M.soulPrompt = true
+      M.soulPromptTest = true
+      M:UpdateSoulPrompt()
+    end },
+  }, 2)
 end
 
 -- Soulstone tab: the chat announcement when a Soulstone is cast on a player
@@ -2033,33 +2037,33 @@ function M:OptionsSoulstone(parent, y)
     function(on) M.db.ssRaid = on end)
 
   local help = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  help:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
-  help:SetWidth(256)
+  help:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
+  help:SetWidth(WF.CONTENT_W)
   help:SetJustifyH("LEFT")
   help:SetText("%t = target, %m = minutes until the next Soulstone, %s = server time now, %r = server time it is ready")
   y = y + 40
 
   local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  label:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
+  label:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
   label:SetText("Message:")
   y = y + 22
 
-  local box = WF:AddEditBox(parent, 20, y, 256)
+  local box = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
   box:SetMaxLetters(200)
   box:SetText(M.db.ssLine or SS_DEFAULT_LINE)
   box:SetScript("OnTextChanged", function() M.db.ssLine = this:GetText() end)
   y = y + 28
 
-  WF:AddButton(parent, 18, y, 80, "Reset", function()
-    M.db.ssLine = nil
-    box:SetText(SS_DEFAULT_LINE)
-  end)
-  WF:AddButton(parent, 102, y, 80, "Test /say", function()
-    local line = box:GetText()
-    if line and line ~= "" then SendChatMessage(FillSoulText(line, "Testname", SS_COOLDOWN_MIN), "SAY") end
-  end)
-  y = y + 30
-  return y
+  return WF:AddButtonRow(parent, y, {
+    { "Reset", function()
+      M.db.ssLine = nil
+      box:SetText(SS_DEFAULT_LINE)
+    end },
+    { "Test /say", function()
+      local line = box:GetText()
+      if line and line ~= "" then SendChatMessage(FillSoulText(line, "Testname", SS_COOLDOWN_MIN), "SAY") end
+    end },
+  })
 end
 
 -- Announce tab: what is said when you start a ritual
@@ -2077,29 +2081,30 @@ function M:OptionsAnnounce(parent, y)
     function(on) M.db.rosCdAnnounce = on end)
 
   local rosLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  rosLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
+  rosLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
   rosLabel:SetText("Message when the cast starts:")
   y = y + 22
 
-  local rosBox = WF:AddEditBox(parent, 20, y, 256)
+  local rosBox = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
   rosBox:SetMaxLetters(200)
   rosBox:SetText(M.db.rosLine or ROS_DEFAULT_LINE)
   -- the line is saved as you type
   rosBox:SetScript("OnTextChanged", function() M.db.rosLine = this:GetText() end)
   y = y + 28
 
-  WF:AddButton(parent, 18, y, 80, "Reset", function()
-    M.db.rosLine = nil
-    rosBox:SetText(ROS_DEFAULT_LINE)
-  end)
-  WF:AddButton(parent, 102, y, 80, "Test", function()
-    local line = rosBox:GetText()
-    if line and line ~= "" then SendChatMessage(line, "SAY") end
-  end)
-  y = y + 30
+  y = WF:AddButtonRow(parent, y, {
+    { "Reset", function()
+      M.db.rosLine = nil
+      rosBox:SetText(ROS_DEFAULT_LINE)
+    end },
+    { "Test", function()
+      local line = rosBox:GetText()
+      if line and line ~= "" then SendChatMessage(line, "SAY") end
+    end },
+  })
 
   -- the Soulstone announcement lives on the same tab
-  return M:OptionsSoulstone(parent, y)
+  return M:OptionsSoulstone(parent, y + 4)
 end
 
 -- A header status icon behaves like the matching line in the list: the same
