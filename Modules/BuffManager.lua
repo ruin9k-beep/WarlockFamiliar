@@ -45,7 +45,8 @@
 
   The Rebuff icon in the header (between Healthstone and Soul Shards, also
   visible when the window is collapsed) puts everything back after a death.
-  Every press does the next missing step. The tooltip names that step, and the
+  Every press does the next missing step (each step can be turned off in the
+  Options panel). The tooltip names that step, and the
   icon goes dark when there is nothing left to do:
     1. Demon Armor
     2. create the stone shown in the header, unless one is in your bags
@@ -154,6 +155,23 @@ local function FillSoulText(line, name, minutes)
   local now = ServerTimeText(0)
   local ready = ServerTimeText(minutes)
   line = string.gsub(line, "%%t", function() return name end)
+  line = string.gsub(line, "%%m", function() return tostring(minutes) end)
+  line = string.gsub(line, "%%s", function() return now end)
+  line = string.gsub(line, "%%r", function() return ready end)
+  return line
+end
+
+-- the lines for a click while the cooldown is still running
+local SS_CD_DEFAULT_LINE = "Next Soulstone in %m min. Server time: %s."
+local ROS_CD_DEFAULT_LINE = "Ritual of Souls is on cooldown: %l left."
+
+-- fills in %l (time left), %m (minutes left), %s (server time) and %r (server
+-- time it is ready); `left` is in seconds
+local function FillCooldown(line, default, left)
+  if not line or line == "" then line = default end
+  local minutes = math.ceil(left / 60)
+  local now, ready = ServerTimeText(0), ServerTimeText(minutes)
+  line = string.gsub(line, "%%l", function() return WF.FormatTime(left) end)
   line = string.gsub(line, "%%m", function() return tostring(minutes) end)
   line = string.gsub(line, "%%s", function() return now end)
   line = string.gsub(line, "%%r", function() return ready end)
@@ -835,9 +853,57 @@ function M:SoulstoneLeft()
   return left
 end
 
+local MAX_EARLY = 15   -- minutes, for the early reminder
+
+-- a warning in the middle of the screen and in chat
+local function Warn(text, sound)
+  UIErrorsFrame:AddMessage(text, 1, 0.5, 0.2, 1, UIERRORS_HOLD_TIME)
+  WF:Print(text)
+  if sound then PlaySound(PROMPT_SOUND) end
+end
+
+-- The early reminder (off at 0 minutes): once per cooldown, when the time left
+-- drops to the chosen number of minutes.
+function M:CheckSoulEarly(left)
+  local early = (self.db.soulEarly or 0) * 60
+  if left > early then
+    self.soulEarlyArmed = true
+  elseif self.soulEarlyArmed then
+    self.soulEarlyArmed = false
+    if early > 0 and left > 0 and self.db.soulRemind ~= false then
+      Warn("Soulstone ready in " .. math.ceil(left / 60) .. " min.", self.db.soulSound ~= false)
+    end
+  end
+end
+
+-- The low shard warning (off by default): once each time the count drops below
+-- the chosen number. The low count has to last a moment, because the bags can
+-- look empty during a loading screen.
+local SHARD_MIN = 5
+local MAX_SHARD_MIN = 50
+local SHARD_SETTLE = 2   -- seconds
+
+function M:CheckShards()
+  if not self.shardRes then return end
+  local count = self.shardRes.count
+  if count >= (self.db.shardMin or SHARD_MIN) then
+    self.shardArmed = true
+    self.shardLowAt = nil
+  elseif self.shardArmed then
+    if not self.shardLowAt then self.shardLowAt = GetTime() end
+    if GetTime() - self.shardLowAt >= SHARD_SETTLE then
+      self.shardArmed = false
+      if self.db.shardWarn then
+        Warn("Low on Soul Shards: " .. count .. " left.", self.db.shardSound ~= false)
+      end
+    end
+  end
+end
+
 -- called after every scan: notices the moment the cooldown runs out
 function M:CheckSoulReady()
   if not self.res then return end
+  self:CheckSoulEarly(self:SoulstoneLeft())
   if self:SoulstoneLeft() > 0 then
     self.soulWasCd = true
     if not self.soulPromptTest then self.soulPrompt = nil end   -- used again: reminder over
@@ -873,7 +939,9 @@ function M:BuildSoulPrompt()
   f:EnableMouse(true)
   f:SetClampedToScreen(true)
   f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", function() this:StartMoving() end)
+  f:SetScript("OnDragStart", function()
+    if not WF.db.locked then this:StartMoving() end
+  end)
   f:SetScript("OnDragStop", function()
     this:StopMovingOrSizing()
     M.db.promptPos = { x = this:GetLeft(), y = this:GetTop() }
@@ -1838,6 +1906,7 @@ function M:Scan()
   end
   local active = self:GetActive()
   self:Build(active)
+  self:CheckShards()
   self:CheckSoulReady()   -- Soulstone cooldown ran out? sound + reminder window
 
   self:UpdateStatusIcons(active)   -- header icons (pet, demon, buffs, shards)
@@ -1980,7 +2049,15 @@ function M:OnLoad()
   f:SetScript("OnShow", function() M:Draw() end)   -- cache only: no scanning
 end
 
--- Options panel, Buffs page: the list and the Soulstone reminder
+-- the steps of the Rebuff icon that can be turned off; key = its setting
+local REBUFF_STEPS = {
+  { key = "rbArmor",  label = "Demon Armor" },
+  { key = "rbStone",  label = "Stone buff", tip = "Create the stone shown in the header, then use it" },
+  { key = "rbDemon",  label = "Summon demon", tip = "The last demon you used that gives a sacrifice buff" },
+  { key = "rbSac",    label = "Demonic Sacrifice", tip = "Sacrifice the demon that is out" },
+}
+
+-- Options panel, Buffs page: the list and the Rebuff icon
 function M:OptionsBuild(page, y)
   local s = WF:AddSection(page, y, "Buff list")
   -- /wf buffs more
@@ -2017,7 +2094,20 @@ function M:OptionsBuild(page, y)
   })
   y = s:Close()
 
-  s = WF:AddSection(page, y, "Soulstone ready reminder")
+  s = WF:AddSection(page, y, "Rebuff icon")
+  s:Text("Steps it does, in this order:")
+  for i = 1, table.getn(REBUFF_STEPS) do
+    local key = REBUFF_STEPS[i].key
+    s:Check(REBUFF_STEPS[i].label, REBUFF_STEPS[i].tip,
+      function() return M.db[key] ~= false end,
+      function(on) M.db[key] = on end)
+  end
+  return s:Close()
+end
+
+-- Options panel, Alerts page: the Soulstone reminder and the shard warning
+function M:OptionsAlerts(page, y)
+  local s = WF:AddSection(page, y, "Soulstone ready reminder")
   local function RemindOn() return M.db.soulRemind ~= false end
   s:Check("Remind me", "When the Soulstone cooldown ends",
     RemindOn,
@@ -2037,6 +2127,10 @@ function M:OptionsBuild(page, y)
     function() return M.db.soulSound ~= false end,
     function(on) M.db.soulSound = on end,
     RemindOn)
+  s:Number("Also warn this early (minutes, 0 = off)", "0 to " .. MAX_EARLY .. ". Text on your screen, and the sound if it is on",
+    0, MAX_EARLY,
+    function() return M.db.soulEarly or 0 end,
+    function(n) M.db.soulEarly = n end)
   s:Buttons({
     { "Test reminder", function()
       PlaySound(PROMPT_SOUND)
@@ -2045,23 +2139,43 @@ function M:OptionsBuild(page, y)
       M:UpdateSoulPrompt()
     end, "Show the window and play the sound now" },
   })
+  y = s:Close()
+
+  s = WF:AddSection(page, y, "Low on Soul Shards")
+  local function ShardOn() return M.db.shardWarn == true end
+  s:Check("Warn me", "Text on your screen and in chat, once each time you drop below the number",
+    ShardOn,
+    function(on) M.db.shardWarn = on end)
+  s:Check("Play a sound", nil,
+    function() return M.db.shardSound ~= false end,
+    function(on) M.db.shardSound = on end,
+    ShardOn)
+  s:Number("When you have fewer than", "1 to " .. MAX_SHARD_MIN .. ", default " .. SHARD_MIN,
+    1, MAX_SHARD_MIN,
+    function() return M.db.shardMin or SHARD_MIN end,
+    function(n) M.db.shardMin = n end)
   return s:Close()
 end
 
--- Options panel, Announce page: this module's rows and messages
+-- Options panel, Chat page: this module's rows and messages
 function M:OptionsAnnounce()
+  local cdHelp = "%l = time left, %m = minutes left,\n%s = server time, %r = server time it is ready"
   return {
     { label = "Soulstone", say = "ssSay", raid = "ssRaid", cd = "ssCdAnnounce",
       lines = {
         { label = "Soulstone", key = "ssLine", default = SS_DEFAULT_LINE,
           help = "%t = target, %m = minutes until the next one,\n%s = server time, %r = server time it is ready",
           fill = function(line) return FillSoulText(line, "Friend", SS_COOLDOWN_MIN) end },
+        { label = "Soulstone CD", key = "ssCdLine", default = SS_CD_DEFAULT_LINE, help = cdHelp,
+          fill = function(line) return FillCooldown(line, SS_CD_DEFAULT_LINE, 754) end },
       } },
     { label = "Ritual of Souls", say = "rosAnnounce", raid = "rosRaid", cd = "rosCdAnnounce",
       lines = {
         { label = "Ritual of Souls", key = "rosLine", default = ROS_DEFAULT_LINE,
           help = "Said when the cast starts.",
           fill = function(line) return line end },
+        { label = "Ritual of Souls CD", key = "rosCdLine", default = ROS_CD_DEFAULT_LINE, help = cdHelp,
+          fill = function(line) return FillCooldown(line, ROS_CD_DEFAULT_LINE, 754) end },
       } },
   }
 end
@@ -2289,10 +2403,11 @@ function M:NextRebuff()
   local active = self.activeCache or {}
   local skipped = {}
   local shards = self.shardRes and self.shardRes.count or 0
+  local db = self.db
 
   -- 1. armor
   local armor = BUFFS[1]
-  if not FirstActiveBuff(armor.buffs, active) then
+  if db.rbArmor ~= false and not FirstActiveBuff(armor.buffs, active) then
     local spell = FirstKnownSpell(armor.spells)
     if spell then return { order = 1, label = spell, spell = spell }, skipped end
   end
@@ -2305,7 +2420,7 @@ function M:NextRebuff()
       stoneRes = self.res and self.res[i]
     end
   end
-  if stone and stoneRes and not self.prevStone[stone.match] then
+  if db.rbStone ~= false and stone and stoneRes and not self.prevStone[stone.match] then
     if stoneRes.count > 0 then
       local cd = (stoneRes.cdEnd or 0) - GetTime()
       if cd <= 0 then
@@ -2332,13 +2447,15 @@ function M:NextRebuff()
     local fam = UnitCreatureFamily("pet")
     for k = 1, table.getn(DEMONS) do
       -- only demons that give a buff: never a Felguard or an enslaved demon
-      if DEMONS[k].family == fam and DEMONS[k].sac and WF:GetSpellIndex(SAC_SPELL) then
+      if db.rbSac ~= false and DEMONS[k].family == fam and DEMONS[k].sac
+         and WF:GetSpellIndex(SAC_SPELL) then
         return { order = 5, label = "Sacrifice " .. fam, spell = SAC_SPELL }, skipped
       end
     end
     return nil, skipped
   end
 
+  if db.rbDemon == false then return nil, skipped end
   local fam = self.cdb.rebuffDemon or self.cdb.lastDemon
   local demon = DEMONS[1]
   for k = 1, table.getn(DEMONS) do
@@ -2453,7 +2570,7 @@ local CD_REPEAT = 5   -- seconds between two cooldown lines of the same kind
 function M:AnnounceRitualCooldown(left)
   if self.db.rosCdAnnounce == false then return end
   if not WF:Due(self, "tRosCd", CD_REPEAT) then return end
-  local text = ROS_SPELL .. " is on cooldown: " .. WF.FormatTime(left) .. " left."
+  local text = FillCooldown(self.db.rosCdLine, ROS_CD_DEFAULT_LINE, left)
   if not WF:SendGroup(text) then WF:Print(text) end
 end
 
@@ -2471,8 +2588,7 @@ end
 function M:AnnounceSoulstoneCooldown(left)
   if self.db.ssCdAnnounce == false then return end
   if not WF:Due(self, "tSsCd", CD_REPEAT) then return end
-  local text = "Next Soulstone in " .. math.ceil(left / 60) .. " min. Server time: "
-               .. ServerTimeText(0) .. "."
+  local text = FillCooldown(self.db.ssCdLine, SS_CD_DEFAULT_LINE, left)
   if not WF:SendGroup(text) then WF:Print(text) end
 end
 
