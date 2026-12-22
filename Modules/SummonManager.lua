@@ -50,7 +50,7 @@ local WF = WarlockFamiliar
 local SUM_SPELL = "Ritual of Summoning"
 local SHARD_ID = 6265
 local PAGE_SIZE = 10
-local ROW_TOP = 4
+local ROW_TOP = WF.TOP
 local ROW_H = 18
 local NEAR_YARDS = 40       -- default radius: closer than this, no summon is needed
 local MIN_YARDS, MAX_YARDS = 5, 200
@@ -878,7 +878,13 @@ function M:Draw()
       if zone == "" then zone = "Elsewhere" end
       row.zone:SetText(Short(zone, 17))
       row.status:SetText(StateText(m))
-      if self.view123 then row.remove:Show() else row.remove:Hide() end
+      if self.view123 then
+        row.remove:Show()
+        row.status:SetPoint("RIGHT", row, "RIGHT", -18, 0)
+      else
+        row.remove:Hide()
+        row.status:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+      end
       if m.failed then
         row.tooltipText = "Left-click: target\nRight-click: summon\nLast summon failed: "
                           .. (m.failed.reason or "no response")
@@ -963,7 +969,8 @@ function M:OnLoad()
     end
   end
 
-  local height = ROW_TOP + PAGE_SIZE * ROW_H + 108
+  local height = ROW_TOP + PAGE_SIZE * ROW_H + 6 + 3 * (WF.BTN_H + WF.GAP) + 2 + 10 + WF.PAD
+                 -- list, pager and two button rows, summary line
   local f = WF:CreateWindow(self, 0, height)
 
   self.emptyText = f:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
@@ -972,9 +979,9 @@ function M:OnLoad()
 
   for i = 1, PAGE_SIZE do
     local row = CreateFrame("Button", nil, f)
-    row:SetWidth(254)
+    row:SetWidth(WF.CONTENT_W)
     row:SetHeight(ROW_H)
-    row:SetPoint("TOPLEFT", f, "TOPLEFT", 23, -ROW_TOP - (i - 1) * ROW_H)
+    row:SetPoint("TOPLEFT", f, "TOPLEFT", WF.PAD, -ROW_TOP - (i - 1) * ROW_H)
     row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
 
     -- marks the member you have targeted
@@ -996,11 +1003,12 @@ function M:OnLoad()
     row.status:SetPoint("RIGHT", row, "RIGHT", -4, 0)
     row.status:SetJustifyH("RIGHT")
 
-    -- small x beside the name (123 list only): removes the member from the list
+    -- small x at the right end of the row (123 list only): removes the member
+    -- from the list. Draw moves the status text left to make room for it.
     local x = CreateFrame("Button", nil, row)
     x:SetWidth(16)
     x:SetHeight(16)
-    x:SetPoint("LEFT", row, "RIGHT", 2, 0)
+    x:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     x.text = x:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     x.text:SetPoint("CENTER", x, "CENTER", 0, 0)
     x.text:SetText("x")
@@ -1034,38 +1042,41 @@ function M:OnLoad()
 
   -- pager
   local pagerY = ROW_TOP + PAGE_SIZE * ROW_H + 6
-  self.prevBtn = WF:CreateButton(f, "<", 30, 20)
-  self.prevBtn:SetPoint("TOPLEFT", f, "TOPLEFT", 23, -pagerY)
+  self.prevBtn = WF:CreateButton(f, "<", 30, WF.BTN_H)
+  self.prevBtn:SetPoint("TOPLEFT", f, "TOPLEFT", WF.PAD, -pagerY)
   self.prevBtn:SetScript("OnClick", function()
     M.page = M.page - 1
     M:Draw()
   end)
 
-  self.nextBtn = WF:CreateButton(f, ">", 30, 20)
-  self.nextBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -23, -pagerY)
+  self.nextBtn = WF:CreateButton(f, ">", 30, WF.BTN_H)
+  self.nextBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -WF.PAD, -pagerY)
   self.nextBtn:SetScript("OnClick", function()
     M.page = M.page + 1
     M:Draw()
   end)
 
   self.pageText = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  self.pageText:SetPoint("TOP", f, "TOP", 0, -(pagerY + 4))
+  self.pageText:SetPoint("TOP", f, "TOP", 0, -(pagerY + 6))
 
   -- action buttons
-  local btnY = pagerY + 26
-  local targetBtn = WF:CreateButton(f, "Summon target", 124, 22)
-  targetBtn:SetPoint("TOPLEFT", f, "TOPLEFT", 23, -btnY)
+  local btnY = pagerY + WF.BTN_H + WF.GAP
+  local btnY2 = btnY + WF.BTN_H + WF.GAP
+  local leftX, btnW = WF:Column(1, 2)
+  local rightX = WF:Column(2, 2)
+  local targetBtn = WF:CreateButton(f, "Summon target", btnW, WF.BTN_H)
+  targetBtn:SetPoint("TOPLEFT", f, "TOPLEFT", leftX, -btnY)
   targetBtn:SetScript("OnClick", function() M:SummonTarget() end)
   WF:SetTooltip(targetBtn, "Cast Ritual of Summoning on your current target")
 
-  local autoBtn = WF:CreateButton(f, "Auto summon", 124, 22)
-  autoBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -23, -btnY)
+  local autoBtn = WF:CreateButton(f, "Auto summon", btnW, WF.BTN_H)
+  autoBtn:SetPoint("TOPLEFT", f, "TOPLEFT", rightX, -btnY)
   autoBtn:SetScript("OnClick", function() M:AutoSummon() end)
   WF:SetTooltip(autoBtn, "Summon the member who most needs it: living members in another zone first, then far away members in your zone.\nSkips dead and offline members, members in instances, near members and members summoned a moment ago.\nWhile the 123 list is showing, only members on that list are summoned.")
 
   -- 123 priority: only the members who typed "123" in chat in the last 3 minutes
-  self.listBtn = WF:CreateButton(f, "123 List", 124, 22)
-  self.listBtn:SetPoint("TOPLEFT", f, "TOPLEFT", 23, -(btnY + 26))
+  self.listBtn = WF:CreateButton(f, "123 List", btnW, WF.BTN_H)
+  self.listBtn:SetPoint("TOPLEFT", f, "TOPLEFT", leftX, -btnY2)
   self.listBtn:SetScript("OnClick", function()
     M.view123 = not M.view123
     M.page = 1
@@ -1074,13 +1085,13 @@ function M:OnLoad()
   WF:SetTooltip(self.listBtn, "Show only members who typed 123 in chat in the last 3 minutes (oldest first).\nThey leave the list when they come within 60 yards of you.\nAuto summon picks these members first.")
 
   -- 123 auto summon on / off
-  self.autoToggle = WF:CreateButton(f, "Auto 123", 124, 22)
-  self.autoToggle:SetPoint("TOPRIGHT", f, "TOPRIGHT", -23, -(btnY + 26))
+  self.autoToggle = WF:CreateButton(f, "Auto 123", btnW, WF.BTN_H)
+  self.autoToggle:SetPoint("TOPLEFT", f, "TOPLEFT", rightX, -btnY2)
   self.autoToggle:SetScript("OnClick", function() M:SetAuto123(not M.db.auto123) end)
   WF:SetTooltip(self.autoToggle, "123 auto summon: targets and summons the members on the 123 list one after another, oldest request first.\nEach ritual is held for the hold time (Summon options, 10 seconds by default), then the next member is summoned.\nPauses in combat.")
 
   self.info = f:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  self.info:SetPoint("TOP", f, "TOP", 0, -(btnY + 54))
+  self.info:SetPoint("TOP", f, "TOP", 0, -(btnY2 + WF.BTN_H + WF.GAP + 2))
 
   f:SetScript("OnShow", function() M:Refresh() end)
 end
@@ -1118,9 +1129,9 @@ function M:OptionsSummon(parent, y)
   y = WF:AddHeading(parent, y, "Auto summon")
   -- members closer than this many yards are "Near" and are not summoned
   local radiusLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  radiusLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 8))
+  radiusLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 8))
   radiusLabel:SetText("Skip members closer than (yards):")
-  local radiusBox = WF:AddEditBox(parent, 214, y + 2, 50)
+  local radiusBox = WF:AddEditBox(parent, WF.PAD + WF.CONTENT_W - 50, y + 2, 50)
   radiusBox:SetMaxLetters(3)
   radiusBox:SetText(tostring(M.db.nearYards or NEAR_YARDS))
   radiusBox:SetScript("OnTextChanged", function()
@@ -1137,8 +1148,8 @@ function M:OptionsSummon(parent, y)
   y = y + 32
 
   local radiusHelp = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  radiusHelp:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -y)
-  radiusHelp:SetWidth(256)
+  radiusHelp:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -y)
+  radiusHelp:SetWidth(WF.CONTENT_W)
   radiusHelp:SetJustifyH("LEFT")
   radiusHelp:SetText("Default " .. NEAR_YARDS .. ", " .. MIN_YARDS .. "-" .. MAX_YARDS ..
                      ". Exact only with SuperWoW; otherwise about 10, 11 or 28 yards are used.")
@@ -1149,9 +1160,9 @@ function M:OptionsSummon(parent, y)
     function() return M.db.auto123 == true end,
     function(on) M:SetAuto123(on) end)
   local holdLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  holdLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 8))
+  holdLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 8))
   holdLabel:SetText("Hold each ritual for (seconds):")
-  local holdBox = WF:AddEditBox(parent, 214, y + 2, 50)
+  local holdBox = WF:AddEditBox(parent, WF.PAD + WF.CONTENT_W - 50, y + 2, 50)
   holdBox:SetMaxLetters(2)
   holdBox:SetText(tostring(M.db.holdSecs or HOLD_SECS))
   holdBox:SetScript("OnTextChanged", function()
@@ -1179,44 +1190,44 @@ function M:OptionsSummon(parent, y)
     function(on) M.db.whisper = on end)
 
   local help = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  help:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 2))
+  help:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 2))
   help:SetText("Placeholders: %t = target's name, %z = zone")
   y = y + 20
 
   local sayLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  sayLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
+  sayLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
   sayLabel:SetText("Message in /say and /raid:")
   y = y + 22
-  local sayBox = WF:AddEditBox(parent, 20, y, 256)
+  local sayBox = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
   sayBox:SetMaxLetters(200)
   sayBox:SetText(M.db.sayLine or DEFAULT_SAY)
   sayBox:SetScript("OnTextChanged", function() M.db.sayLine = this:GetText() end)
   y = y + 28
 
   local whLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  whLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
+  whLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
   whLabel:SetText("Whisper to the summon target:")
   y = y + 22
-  local whBox = WF:AddEditBox(parent, 20, y, 256)
+  local whBox = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
   whBox:SetMaxLetters(200)
   whBox:SetText(M.db.whisperLine or DEFAULT_WHISPER)
   whBox:SetScript("OnTextChanged", function() M.db.whisperLine = this:GetText() end)
   y = y + 28
 
-  WF:AddButton(parent, 18, y, 80, "Reset", function()
-    M.db.sayLine = nil
-    M.db.whisperLine = nil
-    sayBox:SetText(DEFAULT_SAY)
-    whBox:SetText(DEFAULT_WHISPER)
-  end)
-  WF:AddButton(parent, 102, y, 80, "Test /say", function()
-    local line = sayBox:GetText()
-    if line and line ~= "" then
-      SendChatMessage(FillText(line, "Friend", GetRealZoneText() or ""), "SAY")
-    end
-  end)
-
-  return y + 28
+  return WF:AddButtonRow(parent, y, {
+    { "Reset", function()
+      M.db.sayLine = nil
+      M.db.whisperLine = nil
+      sayBox:SetText(DEFAULT_SAY)
+      whBox:SetText(DEFAULT_WHISPER)
+    end },
+    { "Test /say", function()
+      local line = sayBox:GetText()
+      if line and line ~= "" then
+        SendChatMessage(FillText(line, "Friend", GetRealZoneText() or ""), "SAY")
+      end
+    end },
+  })
 end
 
 ----------------------------------------------------------------------

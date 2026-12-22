@@ -43,9 +43,14 @@
     function M:OptionsTabs()
         -- optional: adds tabs to the Options panel. Return a list of
         -- { name = "Tab", build = function(page, y) ... return y end }.
-        -- Inside build use WF:AddCheck / AddButton / AddEditBox / AddHeading
+        -- Inside build use WF:AddCheck / AddButton / AddButtonRow / AddEditBox /
+    -- AddHeading
         -- and return the new y (pixels from the top of the page).
         -- (A module may instead define a single M:OptionsBuild(page, y).)
+
+    -- line widgets up with the other tabs: side margin WF.PAD, full width
+    -- WF.CONTENT_W, or column i of n equal columns:
+    local x, w = WF:Column(1, 2)
 
     -- if the content height changes later, call:
     WF:SetModuleHeight(self, newHeight)
@@ -79,9 +84,17 @@ local announced = false
 
 local MAIN_W = 300    -- width of the main window
 local HEADER_H = 62   -- module buttons (with the close/collapse buttons) + status icon row, above the module content
-local COLLAPSED_PAD = 4  -- extra height under the header when collapsed
+local COLLAPSED_PAD = 2  -- extra height under the header when collapsed
 local ICON_H = 18         -- height of the status icon row
-local SLOT_W = 52         -- width of one status icon slot (5 fit left of the cog)
+local SLOT_W = 50         -- width of one status icon slot (5 fit left of the cog)
+
+-- The layout grid: every tab uses the same side margin, the same gap between
+-- buttons and equal columns (see WF:Column), so buttons line up between tabs.
+WF.PAD = 12                          -- margin at the window's left, right and bottom
+WF.TOP = 8                           -- gap between the header and the content
+WF.GAP = 4                           -- space between neighbouring buttons
+WF.BTN_H = 22                        -- button height
+WF.CONTENT_W = MAIN_W - 2 * WF.PAD   -- width between the side margins
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- the Engineering profession icon (a cog); it ships with every 1.12 client
 local OPTIONS_ICON = "Interface\\Icons\\Trade_Engineering"
@@ -268,6 +281,13 @@ function WF:CreateButton(parent, label, width, height)
   return b
 end
 
+-- left edge and width of column `i` when `width` (default: the space between
+-- the side margins) is split into `n` equal columns
+function WF:Column(i, n, width)
+  local w = math.floor(((width or self.CONTENT_W) - (n - 1) * self.GAP) / n)
+  return self.PAD + (i - 1) * (w + self.GAP), w
+end
+
 function WF:SetTooltip(frame, text)
   frame.tooltipText = text
   frame:SetScript("OnEnter", function()
@@ -350,14 +370,15 @@ function WF:BuildMain()
   end)
 
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-  close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
+  -- the template is 32 wide with an empty edge: this centres it over the cog
+  close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -5)
   close:SetScript("OnClick", function() WF:SetMainShown(false) end)
 
   -- collapse / expand button, just left of the close button
   local collapse = CreateFrame("Button", nil, f)
   collapse:SetWidth(20)
   collapse:SetHeight(20)
-  collapse:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -12)
+  collapse:SetPoint("TOPRIGHT", f, "TOPRIGHT", -36, -11)
   collapse:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
   collapse:SetScript("OnClick", function()
     if WF:CombatLocked() then return end   -- the window is held collapsed in combat
@@ -371,7 +392,7 @@ function WF:BuildMain()
   local optBtn = CreateFrame("Button", nil, f)
   optBtn:SetWidth(20)
   optBtn:SetHeight(20)
-  optBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -37)
+  optBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -WF.PAD, -35)
   optBtn:SetNormalTexture(OPTIONS_ICON)
   optBtn:SetPushedTexture(OPTIONS_ICON)
   optBtn:GetPushedTexture():SetVertexColor(0.6, 0.6, 0.6)
@@ -560,7 +581,7 @@ function WF:CreateStatusIcon(key)
   local icon = holder:CreateTexture(nil, "ARTWORK")
   icon:SetWidth(ICON_H - 2)
   icon:SetHeight(ICON_H - 2)
-  icon:SetPoint("LEFT", holder, "LEFT", 4, 0)
+  icon:SetPoint("LEFT", holder, "LEFT", 0, 0)
 
   local text = holder:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   text:SetPoint("LEFT", icon, "RIGHT", 4, 0)
@@ -596,7 +617,7 @@ function WF:LayoutHeader()
     local ind = self.statusIcons[i]
     if ind.shown then
       ind.holder:ClearAllPoints()
-      ind.holder:SetPoint("TOPLEFT", main, "TOPLEFT", 12 + n * SLOT_W, -38)
+      ind.holder:SetPoint("TOPLEFT", main, "TOPLEFT", self.PAD + n * SLOT_W, -36)
       n = n + 1
     end
   end
@@ -653,7 +674,7 @@ local optCount = 0
 
 function WF:AddHeading(parent, y, text)
   local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-  fs:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -y)
+  fs:SetPoint("TOPLEFT", parent, "TOPLEFT", self.PAD, -y)
   fs:SetText(text)
   return y + 22
 end
@@ -665,7 +686,7 @@ function WF:AddCheck(parent, y, label, get, set)
   local cb = CreateFrame("CheckButton", name, parent, "UICheckButtonTemplate")
   cb:SetWidth(24)
   cb:SetHeight(24)
-  cb:SetPoint("TOPLEFT", parent, "TOPLEFT", 14, -y)
+  cb:SetPoint("TOPLEFT", parent, "TOPLEFT", self.PAD - 4, -y)   -- the box art has a 4 pixel empty edge
   getglobal(name .. "Text"):SetText(label)
   cb.get = get
   cb:SetScript("OnClick", function()
@@ -710,7 +731,7 @@ function WF:AddScaleSlider(parent, y)
   local sl = CreateFrame("Slider", name, parent, "OptionsSliderTemplate")
   sl:SetWidth(200)
   sl:SetHeight(16)
-  sl:SetPoint("TOPLEFT", parent, "TOPLEFT", 22, -(y + 16))
+  sl:SetPoint("TOPLEFT", parent, "TOPLEFT", self.PAD, -(y + 16))
   sl:SetMinMaxValues(0.6, 1.6)
   sl:SetValueStep(0.05)
   getglobal(name .. "Low"):SetText("60%")
@@ -721,8 +742,8 @@ function WF:AddScaleSlider(parent, y)
   Show(self:GetUIScale())
   sl:SetScript("OnValueChanged", function() Show(this:GetValue()) end)
   sl:SetScript("OnMouseUp", function() WF:SetUIScale(this:GetValue()) end)
-  local reset = self:CreateButton(parent, "Reset", 60, 20)
-  reset:SetPoint("LEFT", sl, "RIGHT", 14, 0)
+  local reset = self:CreateButton(parent, "Reset", 60, self.BTN_H)
+  reset:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -self.PAD, -(y + 13))
   reset:SetScript("OnClick", function()
     sl:SetValue(1)
     WF:SetUIScale(1)
@@ -732,11 +753,27 @@ function WF:AddScaleSlider(parent, y)
 end
 
 function WF:AddButton(parent, x, y, width, label, onClick)
-  local b = self:CreateButton(parent, label, width, 22)
+  local b = self:CreateButton(parent, label, width, self.BTN_H)
   b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
   b:SetScript("OnClick", onClick)
   return b
 end
+
+-- a row of equally wide buttons across the page; returns the new y.
+-- list = { { "Label", onClick }, ... }; `columns` (default: one per button)
+-- can be larger, to keep a lone button as wide as those in a full row
+function WF:AddButtonRow(parent, y, list, columns)
+  local n = columns or table.getn(list)
+  for i = 1, table.getn(list) do
+    local x, w = self:Column(i, n)
+    self:AddButton(parent, x, y + 2, w, list[i][1], list[i][2])
+  end
+  return y + 2 + self.BTN_H + 6
+end
+
+-- the box art starts 5 pixels left of the edit box
+WF.EDIT_X = WF.PAD + 5
+WF.EDIT_W = WF.CONTENT_W - 5
 
 function WF:AddEditBox(parent, x, y, width)
   optCount = optCount + 1
@@ -759,7 +796,7 @@ function WF:RefreshOptions()
   end
 end
 
-local OPT_TAB_H = 28   -- height of the options tab row
+local OPT_TAB_H = WF.TOP + WF.BTN_H + 4   -- height of the options tab row
 
 -- shows one options tab (page) and sizes the window to it
 function WF:SelectOptionsTab(index)
@@ -800,11 +837,11 @@ function WF:BuildOptions()
     page:SetWidth(MAIN_W)
     page:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -OPT_TAB_H)
     local y = build(page, 6)
-    page:SetHeight(y + 30)
+    page:SetHeight(y + 6)
     page:Hide()
 
     local index = table.getn(WF.optTabs) + 1
-    local btn = WF:CreateButton(f, name, 60, 20)
+    local btn = WF:CreateButton(f, name, 60, WF.BTN_H)
     btn:SetScript("OnClick", function() WF:SelectOptionsTab(index) end)
     table.insert(WF.optTabs, { name = name, page = page, btn = btn })
   end
@@ -829,11 +866,12 @@ function WF:BuildOptions()
     y = WF:AddCheck(page, y, "Hide the window on login",
       function() return WF.db.hideOnLogin == true end,
       function(on) WF.db.hideOnLogin = on end)
-    WF:AddButton(page, 18, y + 2, 116, "Hide window", function() WF:SetMainShown(false) end)
-    WF:AddButton(page, 140, y + 2, 116, "List commands", function() WF:PrintHelp() end)
-    y = y + 30
+    y = WF:AddButtonRow(page, y, {
+      { "Hide window", function() WF:SetMainShown(false) end },
+      { "List commands", function() WF:PrintHelp() end },
+    })
     local note = page:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    note:SetPoint("TOPLEFT", page, "TOPLEFT", 18, -y)
+    note:SetPoint("TOPLEFT", page, "TOPLEFT", WF.PAD, -y)
     note:SetText("Reopen a hidden window with /wf")
     y = y + 22
 
@@ -870,13 +908,11 @@ function WF:BuildOptions()
 
   -- lay the tab buttons out in one row
   local n = table.getn(self.optTabs)
-  local bw = math.floor((MAIN_W - 24) / n) - 2
-  if bw > 90 then bw = 90 end
-  if bw < 44 then bw = 44 end
   for i = 1, n do
     local btn = self.optTabs[i].btn
-    btn:SetWidth(bw)
-    btn:SetPoint("TOPLEFT", f, "TOPLEFT", 12 + (i - 1) * (bw + 2), -4)
+    local x, w = self:Column(i, n)
+    btn:SetWidth(w)
+    btn:SetPoint("TOPLEFT", f, "TOPLEFT", x, -self.TOP)
   end
 
   -- open on the tab you used last
@@ -981,7 +1017,7 @@ function WF:UpdateMain()
     local mod = self.modules[self.order[i]]
     local btn = main.tabs[mod.key]
     if not btn then
-      btn = self:CreateButton(main, mod.short or mod.title, 80, 22)
+      btn = self:CreateButton(main, mod.short or mod.title, 80, self.BTN_H)
       btn:SetScript("OnClick", function()
         -- in combat the window stays collapsed: only switch the selection
         if WF:CombatLocked() then
@@ -1018,14 +1054,12 @@ function WF:UpdateMain()
 
   -- lay the buttons out in one row at the top of the window, to the left
   -- of the collapse/close buttons
-  local bw = math.floor((MAIN_W - 72) / n) - 2
-  if bw > 110 then bw = 110 end
-  if bw < 56 then bw = 56 end
   for i = 1, n do
     local btn = main.tabs[running[i].key]
-    btn:SetWidth(bw)
+    local x, w = self:Column(i, n, MAIN_W - self.PAD - 60)   -- 60: collapse and close
+    btn:SetWidth(w)
     btn:ClearAllPoints()
-    btn:SetPoint("TOPLEFT", main, "TOPLEFT", 12 + (i - 1) * (bw + 2), -12)
+    btn:SetPoint("TOPLEFT", main, "TOPLEFT", x, -10)
     btn:Show()
   end
 
