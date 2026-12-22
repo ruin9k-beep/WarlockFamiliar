@@ -43,7 +43,20 @@
   they do not hold up the rest). When every online, living member
   has both buffs, "RAID BUFFED" is printed in your chat window.
 
+  The Rebuff icon in the header (between Healthstone and Soul Shards, also
+  visible when the window is collapsed) puts everything back after a death.
+  Every press does the next missing step. The tooltip names that step, and the
+  icon goes dark when there is nothing left to do:
+    1. Demon Armor
+    2. create the stone shown in the header, unless one is in your bags
+    3. use that stone
+    4. summon your last demon
+    5. Demonic Sacrifice, if you have learned it
+  A press during a cast or the global cooldown does nothing. For an action bar,
+  put /wf buffs rebuff in a macro.
+
   /wf buffs                  toggle window
+  /wf buffs rebuff           the same as clicking the Rebuff icon
   /wf buffs more             show/hide the extras (same as the button)
   /wf buffs item <name>      also track any bag item whose name contains <name>
                              (e.g. /wf buffs item voidstone)
@@ -959,15 +972,17 @@ end
 ----------------------------------------------------------------------
 -- The permanent demons. The one you most recently had out is remembered, so
 -- the sacrifice icon can summon it again after a Demonic Sacrifice.
+-- sac = Demonic Sacrifice gives a buff for it; shard = summoning costs a Soul Shard
+local SAC_SPELL = "Demonic Sacrifice"
 local DEMONS = {
   { family = "Imp",        spell = "Summon Imp",        label = "IMP",
-    icon = "Interface\\Icons\\Spell_Shadow_SummonImp" },
+    icon = "Interface\\Icons\\Spell_Shadow_SummonImp", sac = true },
   { family = "Voidwalker", spell = "Summon Voidwalker", label = "VW",
-    icon = "Interface\\Icons\\Spell_Shadow_SummonVoidWalker" },
+    icon = "Interface\\Icons\\Spell_Shadow_SummonVoidWalker", sac = true, shard = true },
   { family = "Succubus",   spell = "Summon Succubus",   label = "SUC",
-    icon = "Interface\\Icons\\Spell_Shadow_SummonSuccubus" },
+    icon = "Interface\\Icons\\Spell_Shadow_SummonSuccubus", sac = true, shard = true },
   { family = "Felhunter",  spell = "Summon Felhunter",  label = "FH",
-    icon = "Interface\\Icons\\Spell_Shadow_SummonFelHunter" },
+    icon = "Interface\\Icons\\Spell_Shadow_SummonFelHunter", sac = true, shard = true },
   { family = "Felguard",   spell = "Demon Gate",        label = "FG",
     icon = "Interface\\Icons\\Spell_Shadow_SummonFelGuard" },
 }
@@ -1001,7 +1016,8 @@ end
 local STONE_FX = {
   { key = "felstone",   label = "Fel",   name = "Felstone",   buff = "felstone" },
   { key = "voidstone",  label = "Void",  name = "Voidstone",  buff = "voidstone" },
-  { key = "firestone",  label = "Fire",  name = "Firestone",  weapon = "firestone" },
+  -- a buff on Octo, a weapon enchant on other servers
+  { key = "firestone",  label = "Fire",  name = "Firestone",  buff = "firestone", weapon = "firestone" },
   { key = "spellstone", label = "Spell", name = "Spellstone", weapon = "spellstone" },
 }
 
@@ -1105,7 +1121,14 @@ function M:UpdateStatusIcons(active)
     if hs.count > 0 and cd <= 0 then
       text, ready = tostring(hs.count), true
     elseif hs.count > 0 then
-      text, ready = WF.FormatTime(cd), false
+      -- "1:32": the longer "1m 32s" would run into the next icon
+      local s = math.ceil(cd)
+      if s >= 60 then
+        text = string.format("%d:%02d", math.floor(s / 60), math.mod(s, 60))
+      else
+        text = s .. "s"
+      end
+      ready = false
     else
       text, ready = "0", false
     end
@@ -1132,6 +1155,7 @@ function M:UpdateStatusIcons(active)
       if DEMONS[k].family == fam then
         aliveDemon = DEMONS[k]
         self.cdb.lastDemon = fam
+        if DEMONS[k].sac then self.cdb.rebuffDemon = fam end
       end
     end
   end
@@ -1817,6 +1841,7 @@ function M:Scan()
   self:CheckSoulReady()   -- Soulstone cooldown ran out? sound + reminder window
 
   self:UpdateStatusIcons(active)   -- header icons (pet, demon, buffs, shards)
+  self:UpdateRebuffIcon()
 end
 
 -- scan what is due, then draw if the window is showing this module
@@ -1850,12 +1875,15 @@ function M:OnLoad()
   self.tip:SetOwner(WorldFrame, "ANCHOR_NONE")
   self:HookCasts()
 
-  -- status icons in the core window header, in this order
-  self.indDA = WF:CreateStatusIcon("Demon Armor")
-  self.indSac = WF:CreateStatusIcon("Sacrifice")
-  self.indStone = WF:CreateStatusIcon("Stone")
-  self.indHS = WF:CreateStatusIcon("Healthstone")
-  self.indShard = WF:CreateStatusIcon("Soul Shards")
+  -- status icons in the core window header, in this order. The slot widths
+  -- add up to the 256 pixels before the cog
+  self.indDA = WF:CreateStatusIcon("Demon Armor", 42)
+  self.indSac = WF:CreateStatusIcon("Sacrifice", 47)
+  self.indStone = WF:CreateStatusIcon("Stone", 51)
+  self.indHS = WF:CreateStatusIcon("Healthstone", 46)
+  self.indRebuff = WF:CreateStatusIcon("Rebuff", 25)
+  self.indShard = WF:CreateStatusIcon("Soul Shards", 45)
+  self.indRebuff.onClick = function() M:Rebuff() end
 
   -- Demon Armor and the latest stone act like their lines in the list.
   -- the sacrifice icon has no line in the list: left-click summons your most
@@ -2331,6 +2359,158 @@ function M:SacClick(mouse)
   end
 end
 
+----------------------------------------------------------------------
+-- Rebuff icon: each press does the next missing step (see the top of the
+-- file). The step is worked out from what is missing right now, so it does not
+-- matter where you start or which steps you did yourself.
+----------------------------------------------------------------------
+local REBUFF_ICON = "Interface\\Icons\\Spell_Holy_Resurrection"
+local REBUFF_SETTLE = 2   -- seconds a finished step gets to show its result
+
+-- Returns the next step { order, label, spell | item }, or nil when nothing can
+-- be done, and a list of the reasons why missing steps had to be skipped.
+-- Reads the caches only.
+function M:NextRebuff()
+  local active = self.activeCache or {}
+  local skipped = {}
+  local shards = self.shardRes and self.shardRes.count or 0
+
+  -- 1. armor
+  local armor = BUFFS[1]
+  if not FirstActiveBuff(armor.buffs, active) then
+    local spell = FirstKnownSpell(armor.spells)
+    if spell then return { order = 1, label = spell, spell = spell }, skipped end
+  end
+
+  -- 2 and 3. the stone in the header: create it, then use it
+  local stone, stoneRes
+  for i = 1, table.getn(STONES) do
+    if STONES[i].label == self.stoneKey then
+      stone = STONES[i]
+      stoneRes = self.res and self.res[i]
+    end
+  end
+  if stone and stoneRes and not self.prevStone[stone.match] then
+    if stoneRes.count > 0 then
+      local cd = (stoneRes.cdEnd or 0) - GetTime()
+      if cd <= 0 then
+        return { order = 3, label = "Use " .. stone.label, item = stone }, skipped
+      end
+      table.insert(skipped, stone.label .. " is on cooldown (" .. WF.FormatTime(cd) .. ")")
+    else
+      local spell = BestSpell(stone.create)
+      if spell and shards > 0 then
+        return { order = 2, label = "Create " .. stone.label, spell = spell }, skipped
+      elseif spell then
+        table.insert(skipped, "no Soul Shard for a " .. stone.label)
+      end
+    end
+  end
+
+  -- 4 and 5. the demon, and its sacrifice
+  for k = 1, table.getn(SAC_FX) do
+    -- summoning a demon would cancel this buff
+    if FindBuffContaining(active, SAC_FX[k].match) then return nil, skipped end
+  end
+
+  if UnitExists("pet") and not UnitIsDead("pet") then
+    local fam = UnitCreatureFamily("pet")
+    for k = 1, table.getn(DEMONS) do
+      -- only demons that give a buff: never a Felguard or an enslaved demon
+      if DEMONS[k].family == fam and DEMONS[k].sac and WF:GetSpellIndex(SAC_SPELL) then
+        return { order = 5, label = "Sacrifice " .. fam, spell = SAC_SPELL }, skipped
+      end
+    end
+    return nil, skipped
+  end
+
+  local fam = self.cdb.rebuffDemon or self.cdb.lastDemon
+  local demon = DEMONS[1]
+  for k = 1, table.getn(DEMONS) do
+    if DEMONS[k].family == fam and DEMONS[k].sac then demon = DEMONS[k] end
+  end
+  if WF:GetSpellIndex(demon.spell) then
+    if demon.shard and shards == 0 then
+      table.insert(skipped, "no Soul Shard for a " .. demon.family)
+    else
+      return { order = 4, label = demon.spell, spell = demon.spell }, skipped
+    end
+  end
+  return nil, skipped
+end
+
+-- the Rebuff icon: bright while there is a step to do, dark when there is none
+function M:UpdateRebuffIcon()
+  local step, skipped = self:NextRebuff()
+  local tip
+  if step then
+    tip = "Rebuff: " .. step.label .. "\nEach click does the next missing step"
+  elseif table.getn(skipped) > 0 then
+    tip = "Rebuff: nothing left to cast"
+  else
+    tip = "Rebuff: done"
+  end
+  for i = 1, table.getn(skipped) do tip = tip .. "\nSkipped: " .. skipped[i] end
+  self.indRebuff:Set(step ~= nil, "", REBUFF_ICON, tip)
+  local c = step and 1 or 0.35
+  self.indRebuff.icon:SetVertexColor(c, c, c)
+  WF:SetStatusIconShown(self.indRebuff, true)
+end
+
+function M:Rebuff()
+  if UnitIsDeadOrGhost("player") then
+    WF:Print("You can rebuff once you are alive.")
+    return
+  end
+  local now = GetTime()
+  if self.castUntil and now < self.castUntil then return end   -- still casting
+
+  -- decide on fresh data, not on a scan from before the last cast landed
+  self.bagsDirty = true
+  self.aurasDirty = true
+  self:Scan()
+  local step, skipped = self:NextRebuff()
+
+  -- The result of the last step can arrive a moment after its cast ends: the
+  -- stone is gone but its buff is not there yet. Going back a step then would
+  -- waste a Soul Shard, or summon a demon that cancels the sacrifice buff.
+  local last = self.rebuffLast
+  if last and step and step.order <= last.order and now - last.t < REBUFF_SETTLE then return end
+
+  if OnGcd(step and step.spell) then return end
+
+  if table.getn(skipped) > 0 and (not step or WF:Due(self, "tRebuffSkip", 30)) then
+    WF:Print("Rebuff skipped: " .. table.concat(skipped, ", ") .. ".")
+  end
+  if not step then
+    if table.getn(skipped) == 0 then WF:Print("Nothing to rebuff.") end
+    return
+  end
+
+  if step.spell and self:OutOfManaNow(step.spell) then
+    WF:Print("Not enough mana for " .. step.spell .. ".")
+    return
+  end
+
+  self.rebuffLast = { order = step.order, t = now }
+  if step.item then
+    self:RunAction({ kind = "use", match = step.item.match, names = step.item.names, plain = true })
+  else
+    CastKnown(step.spell)
+  end
+end
+
+-- keeps track of how the last step ended; a failed one can be retried at once
+function M:RebuffCastEvent(event)
+  if not self.rebuffLast then return end
+  if event == "SPELLCAST_STOP" then
+    self.rebuffLast.t = GetTime()
+  elseif event == "SPELLCAST_INTERRUPTED" or not self.castUntil then
+    -- a FAILED while a cast is running is about another spell
+    self.rebuffLast = nil
+  end
+end
+
 function M:OnEnable()
   self:Refresh()
 end
@@ -2469,6 +2649,9 @@ function M:AnnounceSoulstone()
 end
 
 function M:OnEvent(event, a1, a2)
+  if event == "SPELLCAST_STOP" or event == "SPELLCAST_FAILED" or event == "SPELLCAST_INTERRUPTED" then
+    self:RebuffCastEvent(event)
+  end
   if event == "BAG_UPDATE" or event == "BAG_UPDATE_COOLDOWN" then
     self.bagsDirty = true    -- rescanned on the next update
   elseif event == "UNIT_INVENTORY_CHANGED" then
@@ -2514,12 +2697,14 @@ function M:OnDisable()
   self.prevStone = nil
   self.castUntil = nil
   self.raidCast = nil
+  self.rebuffLast = nil
   if self.indDA then
     WF:SetStatusIconShown(self.indDA, false)
     WF:SetStatusIconShown(self.indHS, false)
     WF:SetStatusIconShown(self.indSac, false)
     WF:SetStatusIconShown(self.indStone, false)
     WF:SetStatusIconShown(self.indShard, false)
+    WF:SetStatusIconShown(self.indRebuff, false)
   end
 end
 
@@ -2555,6 +2740,8 @@ function M:OnSlash(args)
 
   if sub == "more" then
     self:ToggleExtras()
+  elseif sub == "rebuff" then
+    self:Rebuff()
   elseif sub == "item" and rest ~= "" then
     if not IndexOfNoCase(self.db.items, rest) then
       table.insert(self.db.items, rest)
@@ -2596,6 +2783,6 @@ function M:OnSlash(args)
     end
     if not any then WF:Print("No custom entries.") end
   else
-    WF:Print("Buff Manager: show | hide | more | item <name> | buff <name> | remove <name> | list")
+    WF:Print("Buff Manager: show | hide | rebuff | more | item <name> | buff <name> | remove <name> | list")
   end
 end
