@@ -210,7 +210,8 @@ function M:ScanItems(defs)
           end
           if r.cd == 0 then
             local start, dur = GetContainerItemCooldown(bag, slot)
-            if start and start > 0 and dur and dur > 0 then
+            -- 1.5 seconds or less is the global cooldown, not the item's own
+            if start and start > 0 and dur and dur > 1.5 then
               local left = start + dur - GetTime()
               if left > 0 then
                 r.cd = left
@@ -525,6 +526,9 @@ end
 
 -- Casts buff `b` on the first in-range group member who lacks it.
 function M:BuffRaid(b)
+  -- too early to cast: ignore the click, so nobody is marked as buffed
+  if OnGcd(FirstKnownSpell(b.spells)) then return end
+
   -- group scans read every member's buffs: at most once a second
   if not WF:Due(self, "tRaid", 1) then return end
 
@@ -628,13 +632,12 @@ function M:RunAction(action)
       if action.toSelected then
         -- right-click: use it on the player picked in the drop-down.
         -- Only group members other than yourself can ever be chosen.
-        local name = M.db.soulTarget
+        local name = M.cdb.soulTarget
         if not name or name == "" then
           WF:Print("Pick a player with the Soulstone arrow first.")
           return
         end
         local unit = FindGroupUnit(name)
-        self.ssPending = { name = name, t = GetTime() }
         if not unit then
           WF:Print(name .. " is not in your group.")
         elseif not UnitIsConnected(unit) or UnitIsDeadOrGhost(unit) then
@@ -644,6 +647,8 @@ function M:RunAction(action)
           local sameTarget = hadTarget and UnitIsUnit("target", unit)
           if not sameTarget then TargetUnit(unit) end
           if UnitIsUnit("target", unit) and not UnitIsUnit("target", "player") then
+            self.ssPending = { name = name, t = GetTime() }
+            self.soulUsedAt = GetTime()
             UseBagItem(bag, slot)
           end
           -- answer / cancel a pending target cursor, never onto yourself
@@ -658,6 +663,7 @@ function M:RunAction(action)
              and UnitIsFriend("player", "target")
              and not UnitIsUnit("target", "player") then
         self.ssPending = { name = UnitName("target"), t = GetTime() }
+        self.soulUsedAt = GetTime()
         UseBagItem(bag, slot)
         -- never leave a target cursor hanging that could be clicked onto yourself
         if SpellIsTargeting() then SpellStopTargeting() end
@@ -680,17 +686,18 @@ end
 -- (as a real-world end time, so it survives relogs):
 --   * an item in your bags with a cooldown is the authoritative reading
 --   * an item in your bags with no cooldown means the cooldown is over
---   * a Soulstone vanishing from your bags means it was used, so the
---     cooldown has just started
+--   * a Soulstone vanishing from your bags right after it was used means the
+--     cooldown has just started (banking or deleting one does not count)
 ----------------------------------------------------------------------
 local SOUL_CD = 1800  -- seconds (30 minutes)
+local SOUL_USE_SECS = 15  -- cast time plus the bag scan delay, with some slack
 
 function M:SoulCooldownLeft()
-  local e = self.db.soulEnd
+  local e = self.cdb.soulEnd
   if not e then return 0 end
   local left = e - time()
   if left <= 0 then
-    self.db.soulEnd = nil
+    self.cdb.soulEnd = nil
     return 0
   end
   return left
@@ -702,12 +709,14 @@ function M:TrackSoulstone()
 
   if r.count > 0 then
     if r.cd > 0 then
-      self.db.soulEnd = time() + r.cd
+      self.cdb.soulEnd = time() + r.cd
     else
-      self.db.soulEnd = nil
+      self.cdb.soulEnd = nil
     end
-  elseif self.lastSoulCount and self.lastSoulCount > 0 then
-    self.db.soulEnd = time() + SOUL_CD
+  elseif self.lastSoulCount and self.lastSoulCount > 0
+         and self.soulUsedAt and GetTime() - self.soulUsedAt < SOUL_USE_SECS then
+    self.cdb.soulEnd = time() + SOUL_CD
+    self.soulUsedAt = nil
   end
 
   self.lastSoulCount = r.count
@@ -837,7 +846,7 @@ function M:UpdateSoulPrompt()
   local d = STONES[2]
   local r = self.res and self.res[2]
   local count = r and r.count or 0
-  local sel = self.db.soulTarget
+  local sel = self.cdb.soulTarget
   local hasTarget = sel and sel ~= ""
   local createName = BestSpell(d.create)
 
@@ -1046,7 +1055,7 @@ function M:UpdateStatusIcons(active)
     for k = 1, table.getn(DEMONS) do
       if DEMONS[k].family == fam then
         aliveDemon = DEMONS[k]
-        self.db.lastDemon = fam
+        self.cdb.lastDemon = fam
       end
     end
   end
@@ -1074,7 +1083,7 @@ function M:UpdateStatusIcons(active)
     WF:SetStatusIconShown(self.indSac, true)
 
     -- the demon a click would summon: the last one you had out, else an Imp
-    local nextFam = self.db.lastDemon or "Imp"
+    local nextFam = self.cdb.lastDemon or "Imp"
     local nextDemon = DEMONS[1]
     for k = 1, table.getn(DEMONS) do
       if DEMONS[k].family == nextFam then nextDemon = DEMONS[k] end
@@ -1119,7 +1128,7 @@ function M:UpdateStatusIcons(active)
   local weapons = self.weapons or {}   -- from the two-second scan
   for key, a in pairs(weapons) do now[key] = a end
 
-  local last = self.db.lastStone
+  local last = self.cdb.lastStone
   if not self.prevStone then
     -- first reading after login: keep the remembered stone if it is still
     -- active, otherwise take the active one with the most time left
@@ -1136,14 +1145,14 @@ function M:UpdateStatusIcons(active)
     end
     if pick and not (last and last.key == pick) then
       last = { key = pick }
-      self.db.lastStone = last
+      self.cdb.lastStone = last
     end
   else
     -- an effect that was not active before and is now: newly applied
     for key, a in pairs(now) do
       if not self.prevStone[key] then
         last = { key = key }
-        self.db.lastStone = last
+        self.cdb.lastStone = last
       end
     end
   end
@@ -1186,7 +1195,7 @@ function M:UpdateStatusIcons(active)
     end
     if shards > 0 then
       tip = tip .. "\nRight-click to delete a stack (outside soul bags first, smallest first)"
-      tip = tip .. "\nShift-right-click to delete ALL shards outside soul bags"
+      tip = tip .. "\nShift-right-click to delete ALL shards outside soul bags (asks first)"
     end
     self.indShard:Set(shards > 0, tostring(shards), tex, tip)
   end
@@ -1453,7 +1462,7 @@ function M:Build(active)
           if d.soul then
             rightAction = { kind = "use", match = d.match, names = d.names,
                             soul = true, toSelected = true }
-            local sel = M.db.soulTarget
+            local sel = M.cdb.soulTarget
             if sel and sel ~= "" then
               tip = "Click to use on your friendly target\nRight-click to use on " .. sel
             else
@@ -1551,7 +1560,7 @@ function M:SoulMenuInit()
   local info = {}
   info.text = "(none)"
   info.value = ""
-  info.checked = (not self.db.soulTarget or self.db.soulTarget == "")
+  info.checked = (not self.cdb.soulTarget or self.cdb.soulTarget == "")
   info.func = M.SoulMenuPick
   UIDropDownMenu_AddButton(info)
 
@@ -1560,14 +1569,14 @@ function M:SoulMenuInit()
     local item = {}
     item.text = names[i]
     item.value = names[i]
-    item.checked = (names[i] == self.db.soulTarget)
+    item.checked = (names[i] == self.cdb.soulTarget)
     item.func = M.SoulMenuPick
     UIDropDownMenu_AddButton(item)
   end
 end
 
 function M.SoulMenuPick()
-  if this.value == "" then M.db.soulTarget = nil else M.db.soulTarget = this.value end
+  if this.value == "" then M.cdb.soulTarget = nil else M.cdb.soulTarget = this.value end
   M:UpdateSoulDD()
   M:Build(M:GetActive())   -- refresh the tooltip text from cached data
   M:Draw()
@@ -1575,7 +1584,7 @@ end
 
 function M:UpdateSoulDD()
   if not self.soulBtn then return end
-  local sel = self.db.soulTarget
+  local sel = self.cdb.soulTarget
   if sel and sel ~= "" then
     self.soulBtn.tooltipText = "Soulstone target: " .. sel .. "\nClick to choose another player"
   else
@@ -1733,6 +1742,9 @@ function M:OnLoad()
   if not self.db.items then self.db.items = {} end
   if not self.db.cbuffs then self.db.cbuffs = {} end
   if not self.db.pin then self.db.pin = {} end   -- key -> true (main list) / false (extras)
+  -- these used to be shared by every character; they are per character now
+  self.db.soulEnd, self.db.soulTarget = nil, nil
+  self.db.lastDemon, self.db.lastStone = nil, nil
   self.recent = {}   -- "name:key" -> time of the last raid-buff cast sent
 
   -- hidden tooltip used to read buff names (1.12 has no buff-name API)
@@ -1760,7 +1772,7 @@ function M:OnLoad()
   -- (shift-right-click: delete ALL shards that are outside soul bags)
   self.indShard.onClick = function(mouse)
     if mouse == "RightButton" then
-      if IsShiftKeyDown() then M:DeleteLooseShards() else M:DeleteShardStack() end
+      if IsShiftKeyDown() then M:ConfirmDeleteLoose() else M:DeleteShardStack() end
     end
   end
 
@@ -2087,6 +2099,10 @@ function M:DeleteShardStack()
 
   local s = stacks[1]
   PickupContainerItem(s.bag, s.slot)
+  if not CursorHasItem() then
+    WF:Print("Could not pick up that Soul Shard. Try again in a moment.")
+    return
+  end
   DeleteCursorItem()
 
   local where = ""
@@ -2098,25 +2114,51 @@ function M:DeleteShardStack()
   end
 end
 
--- Shift-right-click on the Soul Shard icon: deletes EVERY shard stack that is
--- outside a soul bag. Shards inside soul bags are never touched.
+-- every shard stack that is outside a soul bag, and how many shards they hold
+local function LooseShards()
+  local soulBag = {}
+  local stacks, total = {}, 0
+  WF:ForEachBagItem(function(bag, slot, link, count)
+    if WF.ItemIdFromLink(link) == SHARD_ID then
+      if soulBag[bag] == nil then soulBag[bag] = IsSoulBag(bag) end
+      if not soulBag[bag] then
+        table.insert(stacks, { bag = bag, slot = slot, count = count })
+        total = total + count
+      end
+    end
+  end)
+  return stacks, total
+end
+
+StaticPopupDialogs["WARLOCKFAMILIAR_DELETE_SHARDS"] = {
+  text = "Delete all %s Soul Shards outside your soul bags?",
+  button1 = "Delete",
+  button2 = "Cancel",
+  OnAccept = function() M:DeleteLooseShards() end,
+  timeout = 0,
+  whileDead = 1,
+  hideOnEscape = 1
+}
+
+-- Shift-right-click on the Soul Shard icon: asks before deleting them all
+function M:ConfirmDeleteLoose()
+  local _, total = LooseShards()
+  if total == 0 then
+    WF:Print("You have no Soul Shards outside your soul bags.")
+    return
+  end
+  StaticPopup_Show("WARLOCKFAMILIAR_DELETE_SHARDS", total)
+end
+
+-- Deletes EVERY shard stack that is outside a soul bag. Shards inside soul
+-- bags are never touched.
 function M:DeleteLooseShards()
   if CursorHasItem() then
     WF:Print("Your cursor is holding something. Put it down first.")
     return
   end
 
-  local soulBag = {}
-  local stacks = {}
-  WF:ForEachBagItem(function(bag, slot, link, count)
-    if WF.ItemIdFromLink(link) == SHARD_ID then
-      if soulBag[bag] == nil then soulBag[bag] = IsSoulBag(bag) end
-      if not soulBag[bag] then
-        table.insert(stacks, { bag = bag, slot = slot, count = count })
-      end
-    end
-  end)
-
+  local stacks = LooseShards()
   if table.getn(stacks) == 0 then
     WF:Print("You have no Soul Shards outside your soul bags.")
     return
@@ -2143,7 +2185,7 @@ end
 -- Summons the demon you most recently had out. It refuses while a living
 -- demon is already out, so a click can't waste a Soul Shard on a re-summon.
 function M:ResummonDemon()
-  local fam = self.db.lastDemon or "Imp"   -- default: an Imp
+  local fam = self.cdb.lastDemon or "Imp"   -- default: an Imp
 
   if UnitExists("pet") and not UnitIsDead("pet") then
     WF:Print("Your " .. (UnitCreatureFamily("pet") or "demon") .. " is already out.")
@@ -2240,6 +2282,7 @@ function M:OnEvent(event, a1, a2)
     if a1 == ROS_SPELL then
       self:AnnounceRitual()
     elseif a1 == SS_CAST then
+      self.soulUsedAt = GetTime()
       self:AnnounceSoulstone()
     end
   elseif event == "SPELLCAST_CHANNEL_START" then

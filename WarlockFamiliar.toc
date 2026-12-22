@@ -4,6 +4,7 @@
 ## Author: You
 ## Version: 1.0
 ## SavedVariables: WarlockFamiliarDB
+## SavedVariablesPerCharacter: WarlockFamiliarCharDB
 
 Core.lua
 Modules\PetManager.lua
