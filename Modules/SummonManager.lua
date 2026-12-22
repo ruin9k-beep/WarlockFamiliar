@@ -1117,117 +1117,41 @@ function M:OnDisable()
 end
 
 ----------------------------------------------------------------------
--- options: the Summon tab
+-- options: the Summon page, and this module's rows on the Announce page
 ----------------------------------------------------------------------
-function M:OptionsTabs()
-  return {
-    { name = "Summon", build = function(p, y) return M:OptionsSummon(p, y) end },
-  }
-end
-
-function M:OptionsSummon(parent, y)
-  y = WF:AddHeading(parent, y, "Auto summon")
+function M:OptionsBuild(page, y)
+  local s = WF:AddSection(page, y, "Auto summon")
   -- members closer than this many yards are "Near" and are not summoned
-  local radiusLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  radiusLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 8))
-  radiusLabel:SetText("Skip members closer than (yards):")
-  local radiusBox = WF:AddEditBox(parent, WF.PAD + WF.CONTENT_W - 50, y + 2, 50)
-  radiusBox:SetMaxLetters(3)
-  radiusBox:SetText(tostring(M.db.nearYards or NEAR_YARDS))
-  radiusBox:SetScript("OnTextChanged", function()
-    local n = tonumber(this:GetText())
-    if n then
-      if n < MIN_YARDS then n = MIN_YARDS end
-      if n > MAX_YARDS then n = MAX_YARDS end
-      M.db.nearYards = math.floor(n)
-    end
-  end)
-  radiusBox:SetScript("OnEditFocusLost", function()
-    this:SetText(tostring(M.db.nearYards or NEAR_YARDS))
-  end)
-  y = y + 32
+  s:Number("Skip members closer than (yards)", MIN_YARDS .. " to " .. MAX_YARDS .. ", default " .. NEAR_YARDS,
+    MIN_YARDS, MAX_YARDS,
+    function() return M.db.nearYards or NEAR_YARDS end,
+    function(n) M.db.nearYards = n end)
+  s:Text("Exact with SuperWoW. Without it, the closest of 10, 11 or 28 yards is used.", 2)
+  y = s:Close()
 
-  local radiusHelp = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  radiusHelp:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -y)
-  radiusHelp:SetWidth(WF.CONTENT_W)
-  radiusHelp:SetJustifyH("LEFT")
-  radiusHelp:SetText("Default " .. NEAR_YARDS .. ", " .. MIN_YARDS .. "-" .. MAX_YARDS ..
-                     ". Exact only with SuperWoW; otherwise about 10, 11 or 28 yards are used.")
-  y = y + 30
-
-  y = WF:AddHeading(parent, y + 4, "123 auto summon")
-  y = WF:AddCheck(parent, y, "Summon members who type 123 automatically",
+  s = WF:AddSection(page, y, "123 requests")
+  s:Check("Summon them automatically", "Same as the Auto 123 button on the Summon tab",
     function() return M.db.auto123 == true end,
     function(on) M:SetAuto123(on) end)
-  local holdLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  holdLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 8))
-  holdLabel:SetText("Hold each ritual for (seconds):")
-  local holdBox = WF:AddEditBox(parent, WF.PAD + WF.CONTENT_W - 50, y + 2, 50)
-  holdBox:SetMaxLetters(2)
-  holdBox:SetText(tostring(M.db.holdSecs or HOLD_SECS))
-  holdBox:SetScript("OnTextChanged", function()
-    local n = tonumber(this:GetText())
-    if n then
-      if n < MIN_HOLD then n = MIN_HOLD end
-      if n > MAX_HOLD then n = MAX_HOLD end
-      M.db.holdSecs = math.floor(n)
-    end
-  end)
-  holdBox:SetScript("OnEditFocusLost", function()
-    this:SetText(tostring(M.db.holdSecs or HOLD_SECS))
-  end)
-  y = y + 32
+  s:Number("Hold each ritual for (seconds)", MIN_HOLD .. " to " .. MAX_HOLD .. ", default " .. HOLD_SECS,
+    MIN_HOLD, MAX_HOLD,
+    function() return M.db.holdSecs or HOLD_SECS end,
+    function(n) M.db.holdSecs = n end)
+  s:Text("Members who typed 123 in chat in the last 3 minutes, oldest first. Pauses in combat.", 2)
+  return s:Close()
+end
 
-  y = WF:AddHeading(parent, y + 4, "Announcements")
-  y = WF:AddCheck(parent, y, "Announce Ritual of Summoning in /say",
-    function() return M.db.say ~= false end,
-    function(on) M.db.say = on end)
-  y = WF:AddCheck(parent, y, "Announce it in /raid (or /party) too",
-    function() return M.db.raid ~= false end,
-    function(on) M.db.raid = on end)
-  y = WF:AddCheck(parent, y, "Whisper the summon target",
-    function() return M.db.whisper ~= false end,
-    function(on) M.db.whisper = on end)
-
-  local help = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  help:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 2))
-  help:SetText("Placeholders: %t = target's name, %z = zone")
-  y = y + 20
-
-  local sayLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  sayLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
-  sayLabel:SetText("Message in /say and /raid:")
-  y = y + 22
-  local sayBox = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
-  sayBox:SetMaxLetters(200)
-  sayBox:SetText(M.db.sayLine or DEFAULT_SAY)
-  sayBox:SetScript("OnTextChanged", function() M.db.sayLine = this:GetText() end)
-  y = y + 28
-
-  local whLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  whLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
-  whLabel:SetText("Whisper to the summon target:")
-  y = y + 22
-  local whBox = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
-  whBox:SetMaxLetters(200)
-  whBox:SetText(M.db.whisperLine or DEFAULT_WHISPER)
-  whBox:SetScript("OnTextChanged", function() M.db.whisperLine = this:GetText() end)
-  y = y + 28
-
-  return WF:AddButtonRow(parent, y, {
-    { "Reset", function()
-      M.db.sayLine = nil
-      M.db.whisperLine = nil
-      sayBox:SetText(DEFAULT_SAY)
-      whBox:SetText(DEFAULT_WHISPER)
-    end },
-    { "Test /say", function()
-      local line = sayBox:GetText()
-      if line and line ~= "" then
-        SendChatMessage(FillText(line, "Friend", GetRealZoneText() or ""), "SAY")
-      end
-    end },
-  })
+function M:OptionsAnnounce()
+  local function Fill(line) return FillText(line, "Friend", GetRealZoneText() or "") end
+  local help = "%t = target, %z = your zone"
+  return {
+    { label = "Summoning", say = "say", raid = "raid", whisper = "whisper",
+      lines = {
+        { label = "Summoning", key = "sayLine", default = DEFAULT_SAY, help = help, fill = Fill },
+        { label = "Summon whisper", key = "whisperLine", default = DEFAULT_WHISPER, help = help,
+          fill = Fill, whisper = true },
+      } },
+  }
 end
 
 ----------------------------------------------------------------------
