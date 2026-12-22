@@ -6,9 +6,9 @@
     Summon target  - casts Ritual of Summoning on your current target
     Auto summon    - picks the member who most needs a summon and casts it
 
-  123 List       - shows only the members who typed "123" anywhere in a chat
-                   line (say, yell,
-                   party, raid or whisper) in the last 3 minutes, oldest first.
+  123 List       - shows only the members who typed "123" as a number of its
+                   own in a chat line (say, yell, party, raid or whisper) in
+                   the last 3 minutes, oldest first.
                    The small x beside a name removes that member from the list.
                    Someone who was out of range or out of zone leaves the list
                    when they come within 60 yards of you. Auto summon picks
@@ -62,6 +62,8 @@ local CLOSE_YARDS = 60       -- a requester who comes this close leaves the 123 
 local HOLD_SECS = 10         -- 123 auto summon: seconds a ritual is held before the next member
 local MIN_HOLD, MAX_HOLD = 3, 60
 local RETRY_SECS = 3         -- 123 auto summon: pause after a cast that could not start
+local CAST_SECS = 7          -- the 5 second cast plus some slack for lag
+local RITUAL_SECS = 600      -- the portal stays open this long at most
 local START_WAIT = 3        -- seconds to wait for a cast to start before calling it failed
 
 -- error texts that are NOT the target's fault (the target is not blamed)
@@ -166,9 +168,24 @@ local function FindUnit(name)
   return nil
 end
 
--- true when a chat line has "123" anywhere in it
+-- true when a chat line has "123" as a number of its own: "123", "123 pls" and
+-- "summon 123!" count; "1230g", "123g", "1,123" and item links do not
 local function HasRequest(msg)
-  return msg and string.find(msg, "123", 1, true) and true or false
+  if not msg then return false end
+  -- links carry hidden ids that can contain 123
+  local text = " " .. string.gsub(msg, "|H.-|h.-|h", " ") .. "  "
+  local from = 1
+  while true do
+    local s, e = string.find(text, "123", from, true)
+    if not s then return false end
+    if not string.find(string.sub(text, s - 1, s - 1), "%w")
+       and not string.find(string.sub(text, e + 1, e + 1), "%w")
+       and not string.find(string.sub(text, 1, s - 1), "%d[.,]$")
+       and not string.find(string.sub(text, e + 1, e + 2), "^[.,]%d") then
+      return true
+    end
+    from = e + 1
+  end
 end
 
 local function Short(text, n)
@@ -362,9 +379,14 @@ end
 -- true while a Ritual of Summoning is being cast or is being channelled
 function M:Busy()
   local now = GetTime()
-  if self.channeling and now - self.channeling < 120 then return true end
-  if self.castingAt and now - self.castingAt < 6 then return true end
+  if self.channeling and now - self.channeling < RITUAL_SECS then return true end
+  if self.castingAt and now - self.castingAt < CAST_SECS then return true end
   return false
+end
+
+-- the summon on `name` did not go through: Auto summon may pick them again
+function M:Unmark(name)
+  if name then self.summoned[name] = nil end
 end
 
 -- Casts Ritual of Summoning on the member `m`. `token` is "target" when the
@@ -424,7 +446,8 @@ function M:CastSummon(m, token)
   CastSpellByName(SUM_SPELL)
   if SpellIsTargeting() then SpellTargetUnit(m.unit) end
   -- the cast is on its way: they count as summoned now, and nothing waits for
-  -- the game to answer (an error message, if any, still marks them failed)
+  -- the game to answer. An error, a failed cast or an interruption takes the
+  -- mark away again (see OnEvent).
   self.summoned[m.name] = GetTime()
   self.castTarget = m.name      -- must stay targeted until the next summon
   self.holdUntil = GetTime() + (self.db.holdSecs or HOLD_SECS)
@@ -647,6 +670,7 @@ function M:Announce()
   local unit = FindUnit(name)
   if not unit then return end            -- not in your group: not a summon target
   self.summoned[name] = GetTime()        -- Auto summon leaves them alone for a while
+  self.ritualFor = name                  -- unmarked again if the cast is interrupted
 
   if not doSay and not doWhisper then return end
   if UnitIsDeadOrGhost(unit) then return end   -- nothing is announced for the dead
@@ -744,6 +768,8 @@ function M:OnEvent(event, a1, a2)
                .. " while " .. want .. " was being summoned.")
     end
   elseif event == "SPELLCAST_START" then
+    self.castingAt = nil          -- whatever was being cast before is over
+    self.ritualFor = nil
     if a1 == SUM_SPELL then
       self:StartHold()
       self.castingAt = GetTime()
@@ -751,11 +777,15 @@ function M:OnEvent(event, a1, a2)
       self:Announce()
     end
   elseif event == "SPELLCAST_CHANNEL_START" then
-    if a2 == SUM_SPELL then
+    -- 1.12 only says "Channeling" here, not which spell: a channel that follows
+    -- our ritual cast is the ritual (already announced when the cast started)
+    local ours = self.castingAt and GetTime() - self.castingAt < CAST_SECS
+    if ours or a2 == SUM_SPELL then
       self:StartHold()
       self.channeling = GetTime()
+      self.castingAt = nil
       self.attempt = nil
-      self:Announce()
+      if not ours then self:Announce() end
     end
   elseif event == "UI_ERROR_MESSAGE" then
     if self.db.auto123 and self.holdUntil and GetTime() < self.holdUntil + 5 then
@@ -766,6 +796,7 @@ function M:OnEvent(event, a1, a2)
     local a = self.attempt
     if a and GetTime() - a.t < START_WAIT then
       if IsNotTargetError(a1) then
+        self:Unmark(a.name)
         self.attempt = nil
         self.pending = nil
       else
@@ -779,10 +810,14 @@ function M:OnEvent(event, a1, a2)
     if self.db.auto123 and self.castTarget and self.holdUntil and GetTime() < self.holdUntil + 30 then
       WF:Print("123: the ritual on " .. self.castTarget .. " was interrupted.")
     end
+    if self.castingAt then self:Unmark(self.ritualFor) end   -- no portal was opened
     self.channeling = nil
     self.castingAt = nil
   elseif event == "SPELLCAST_FAILED" then
-    self.castingAt = nil
+    -- our cast never started. (While a ritual is already being cast this is
+    -- some other spell failing, and the ritual goes on.) The attempt is kept:
+    -- the error text that says why may still follow.
+    if self.attempt then self:Unmark(self.attempt.name) end
   end
 end
 
