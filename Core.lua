@@ -40,13 +40,17 @@
     function M:OnUpdate() ... end           -- self.frame:IsVisible() is true
                                             -- only while this module is shown
     function M:OnSlash(args) ... end        -- /wf key <args>
-    function M:OptionsTabs()
-        -- optional: adds tabs to the Options panel. Return a list of
-        -- { name = "Tab", build = function(page, y) ... return y end }.
-        -- Inside build use WF:AddCheck / AddButton / AddButtonRow / AddEditBox /
-    -- AddHeading
-        -- and return the new y (pixels from the top of the page).
-        -- (A module may instead define a single M:OptionsBuild(page, y).)
+    function M:OptionsBuild(page, y)
+        -- optional: adds a page to the Options panel, named after `short`.
+        -- Fill it with sections (see WF:AddSection) and return the new y.
+    end
+    function M:OptionsAnnounce()
+        -- optional: adds rows to the Announce page. Return a list of
+        -- { label = "Event", say = k, raid = k, whisper = k, cd = k, lines = {
+        --     { label = "Message", key = k, default = "...", help = "...",
+        --       fill = function(line) return filledLine end } } }
+        -- k is the name of the setting in M.db. Leave out what does not apply.
+    end
 
     -- line widgets up with the other tabs: side margin WF.PAD, full width
     -- WF.CONTENT_W, or column i of n equal columns:
@@ -684,34 +688,165 @@ end
 
 ----------------------------------------------------------------------
 -- options panel (content of the main window, opened by the cog button)
--- It exposes every text command as a control. Modules add their own
--- section by defining  M:OptionsBuild(parent, y)  which returns the new y.
+--
+-- Every page is a stack of titled boxes ("sections"). Inside a section each
+-- setting is one row: its name on the left, its control on the right edge.
+-- All pages are as tall as the tallest one, so the window keeps its size when
+-- you switch pages. Longer explanations are in the tooltips.
+--
+--   local s = WF:AddSection(page, y, "Title")
+--   s:Check("Label", "tooltip", get, set, enabled)
+--   s:Number("Label", "tooltip", min, max, get, set)
+--   local box = s:Edit()
+--   s:Text("a small grey note", lines)
+--   s:Buttons({ { "Label", onClick, "tooltip" }, ... })
+--   return s:Close()                  -- the y of the next section
 ----------------------------------------------------------------------
+local OPT_TAB_H = WF.TOP + WF.BTN_H + 8   -- height of the options tab row
+local INSET = 8                           -- space between a section's edge and its rows
+local INNER_W = WF.CONTENT_W - 2 * INSET
+local HEAD_H = 20                         -- height of a section's title bar
+local OPT_ROW_H = 24
+local SECTION_GAP = 8
 local optCount = 0
 
-function WF:AddHeading(parent, y, text)
-  local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-  fs:SetPoint("TOPLEFT", parent, "TOPLEFT", self.PAD, -y)
-  fs:SetText(text)
-  return y + 22
+local function OptName(kind)
+  optCount = optCount + 1
+  return "WarlockFamiliarOpt" .. kind .. optCount
 end
 
--- check box; get() returns its state, set(on) applies a change
-function WF:AddCheck(parent, y, label, get, set)
-  optCount = optCount + 1
-  local name = "WarlockFamiliarOptCheck" .. optCount
-  local cb = CreateFrame("CheckButton", name, parent, "UICheckButtonTemplate")
+local Section = {}
+Section.__index = Section
+
+function WF:AddSection(page, y, title)
+  local f = CreateFrame("Frame", nil, page)
+  f:SetWidth(self.CONTENT_W)
+  f:SetPoint("TOPLEFT", page, "TOPLEFT", self.PAD, -y)
+
+  local bg = f:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints(f)
+  bg:SetTexture(1, 1, 1, 0.05)
+
+  local bar = f:CreateTexture(nil, "BORDER")
+  bar:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+  bar:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+  bar:SetHeight(HEAD_H)
+  bar:SetTexture(0.62, 0.35, 0.85, 0.25)
+
+  local fs = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+  fs:SetPoint("LEFT", bar, "LEFT", INSET, 0)
+  fs:SetText(title)
+
+  return setmetatable({ frame = f, top = y, y = HEAD_H + 4 }, Section)
+end
+
+function Section:Close()
+  local h = self.y + 6
+  self.frame:SetHeight(h)
+  return self.top + h + SECTION_GAP
+end
+
+-- text at the left of the current row
+function Section:Label(text)
+  local fs = self.frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+  fs:SetPoint("LEFT", self.frame, "TOPLEFT", INSET, -(self.y + OPT_ROW_H / 2))
+  fs:SetText(text)
+  return fs
+end
+
+-- A check box whose right edge is `right` pixels from the section's right
+-- edge. enabled() is optional: while it returns false the box is greyed out.
+function Section:CheckBox(right, tip, get, set, enabled)
+  local cb = CreateFrame("CheckButton", OptName("Check"), self.frame, "UICheckButtonTemplate")
   cb:SetWidth(24)
   cb:SetHeight(24)
-  cb:SetPoint("TOPLEFT", parent, "TOPLEFT", self.PAD - 4, -y)   -- the box art has a 4 pixel empty edge
-  getglobal(name .. "Text"):SetText(label)
-  cb.get = get
+  cb:SetPoint("TOPRIGHT", self.frame, "TOPRIGHT", -right, -self.y)
+  cb.get, cb.usable = get, enabled
   cb:SetScript("OnClick", function()
     set(this:GetChecked() ~= nil)
     WF:RefreshOptions()
   end)
-  table.insert(self.optChecks, cb)
-  return y + 24
+  if tip then WF:SetTooltip(cb, tip) end
+  table.insert(WF.optChecks, cb)
+  return cb
+end
+
+-- one on/off setting; the whole row is clickable
+function Section:Check(label, tip, get, set, enabled)
+  -- the box art has a 4 pixel empty edge
+  local cb = self:CheckBox(INSET - 4, tip, get, set, enabled)
+  cb:SetHitRectInsets(-(INNER_W - 20), 0, 0, 0)
+  cb.label = self:Label(label)
+  self.y = self.y + OPT_ROW_H
+  return cb
+end
+
+-- one whole-number setting between lo and hi
+function Section:Number(label, tip, lo, hi, get, set)
+  self:Label(label)
+  local eb = self:EditBox(INSET + INNER_W - 40, self.y + 2, 40)
+  eb:SetMaxLetters(string.len(tostring(hi)))
+  eb:SetText(tostring(get()))
+  eb:SetScript("OnTextChanged", function()
+    local n = tonumber(this:GetText())
+    if n then
+      if n < lo then n = lo end
+      if n > hi then n = hi end
+      set(math.floor(n))
+    end
+  end)
+  eb:SetScript("OnEditFocusLost", function() this:SetText(tostring(get())) end)
+  if tip then WF:SetTooltip(eb, tip) end
+  self.y = self.y + OPT_ROW_H
+  return eb
+end
+
+function Section:EditBox(x, y, width)
+  local eb = CreateFrame("EditBox", OptName("Edit"), self.frame, "InputBoxTemplate")
+  eb:SetWidth(width)
+  eb:SetHeight(20)
+  eb:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -y)
+  eb:SetAutoFocus(false)
+  eb:SetMaxLetters(60)
+  eb:SetScript("OnEscapePressed", function() this:ClearFocus() end)
+  eb:SetScript("OnEnterPressed", function() this:ClearFocus() end)
+  return eb
+end
+
+-- a text box over the full width (its art starts 5 pixels further left)
+function Section:Edit()
+  local eb = self:EditBox(INSET + 5, self.y + 2, INNER_W - 5)
+  self.y = self.y + OPT_ROW_H
+  return eb
+end
+
+-- small grey text, with room for `lines` lines
+function Section:Text(text, lines)
+  local fs = self.frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+  fs:SetPoint("TOPLEFT", self.frame, "TOPLEFT", INSET, -(self.y + 4))
+  fs:SetWidth(INNER_W)
+  fs:SetHeight(12 * (lines or 1) + 2)   -- longer text is cut off, not drawn over the next row
+  fs:SetJustifyH("LEFT")
+  fs:SetJustifyV("TOP")
+  fs:SetText(text)
+  self.y = self.y + 6 + 12 * (lines or 1)
+  return fs
+end
+
+-- a row of equally wide buttons; returns the buttons
+function Section:Buttons(list)
+  local n = table.getn(list)
+  local made = {}
+  for i = 1, n do
+    local x, w = WF:Column(i, n, INNER_W)
+    local b = WF:CreateButton(self.frame, list[i][1], w, WF.BTN_H)
+    b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x - WF.PAD + INSET, -(self.y + 2))
+    b:SetScript("OnClick", list[i][2])
+    if list[i][3] then WF:SetTooltip(b, list[i][3]) end
+    made[i] = b
+  end
+  self.y = self.y + 2 + WF.BTN_H + 2
+  return made
 end
 
 -- UI scale of the whole window (0.6 - 1.6, default 1)
@@ -742,80 +877,49 @@ end
 
 -- slider; the label shows the live value, the change is applied on release
 -- (rescaling the window under the cursor mid-drag would make it jump)
-function WF:AddScaleSlider(parent, y)
-  optCount = optCount + 1
-  local name = "WarlockFamiliarOptSlider" .. optCount
-  local sl = CreateFrame("Slider", name, parent, "OptionsSliderTemplate")
-  sl:SetWidth(200)
+function Section:ScaleSlider()
+  local label = self:Label("")
+  local reset = WF:CreateButton(self.frame, "Reset", 56, 20)
+  reset:SetPoint("TOPRIGHT", self.frame, "TOPRIGHT", -INSET, -(self.y + 2))
+
+  local name = OptName("Slider")
+  local sl = CreateFrame("Slider", name, self.frame, "OptionsSliderTemplate")
+  sl:SetWidth(96)
   sl:SetHeight(16)
-  sl:SetPoint("TOPLEFT", parent, "TOPLEFT", self.PAD, -(y + 16))
+  sl:SetPoint("RIGHT", reset, "LEFT", -8, 0)
   sl:SetMinMaxValues(0.6, 1.6)
   sl:SetValueStep(0.05)
-  getglobal(name .. "Low"):SetText("60%")
-  getglobal(name .. "High"):SetText("160%")
-  local label = getglobal(name .. "Text")
+  getglobal(name .. "Low"):SetText("")
+  getglobal(name .. "High"):SetText("")
+  getglobal(name .. "Text"):SetText("")
   local function Show(v) label:SetText("UI scale: " .. math.floor(v * 100 + 0.5) .. "%") end
-  sl:SetValue(self:GetUIScale())
-  Show(self:GetUIScale())
+  sl:SetValue(WF:GetUIScale())
+  Show(WF:GetUIScale())
   sl:SetScript("OnValueChanged", function() Show(this:GetValue()) end)
   sl:SetScript("OnMouseUp", function() WF:SetUIScale(this:GetValue()) end)
-  local reset = self:CreateButton(parent, "Reset", 60, self.BTN_H)
-  reset:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -self.PAD, -(y + 13))
   reset:SetScript("OnClick", function()
     sl:SetValue(1)
     WF:SetUIScale(1)
   end)
-  WF:SetTooltip(sl, "Drag, then release to resize the whole window")
-  return y + 44
+  WF:SetTooltip(sl, "60% to 160%. Drag, then release to resize the whole window")
+  self.y = self.y + OPT_ROW_H
 end
 
-function WF:AddButton(parent, x, y, width, label, onClick)
-  local b = self:CreateButton(parent, label, width, self.BTN_H)
-  b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
-  b:SetScript("OnClick", onClick)
-  return b
-end
-
--- a row of equally wide buttons across the page; returns the new y.
--- list = { { "Label", onClick }, ... }; `columns` (default: one per button)
--- can be larger, to keep a lone button as wide as those in a full row
-function WF:AddButtonRow(parent, y, list, columns)
-  local n = columns or table.getn(list)
-  for i = 1, table.getn(list) do
-    local x, w = self:Column(i, n)
-    self:AddButton(parent, x, y + 2, w, list[i][1], list[i][2])
-  end
-  return y + 2 + self.BTN_H + 6
-end
-
--- the box art starts 5 pixels left of the edit box
-WF.EDIT_X = WF.PAD + 5
-WF.EDIT_W = WF.CONTENT_W - 5
-
-function WF:AddEditBox(parent, x, y, width)
-  optCount = optCount + 1
-  local eb = CreateFrame("EditBox", "WarlockFamiliarOptEdit" .. optCount, parent, "InputBoxTemplate")
-  eb:SetWidth(width)
-  eb:SetHeight(20)
-  eb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
-  eb:SetAutoFocus(false)
-  eb:SetMaxLetters(60)
-  eb:SetScript("OnEscapePressed", function() this:ClearFocus() end)
-  eb:SetScript("OnEnterPressed", function() this:ClearFocus() end)
-  return eb
-end
-
+-- shows the saved state in every check box, and greys out the ones that do
+-- nothing at the moment
 function WF:RefreshOptions()
   if not self.optChecks then return end
   for i = 1, table.getn(self.optChecks) do
     local cb = self.optChecks[i]
     if cb.get() then cb:SetChecked(1) else cb:SetChecked(nil) end
+    local on = not cb.usable or cb.usable()
+    if on then cb:Enable() else cb:Disable() end
+    cb:SetAlpha(on and 1 or 0.4)
+    if cb.label then cb.label:SetAlpha(on and 1 or 0.4) end
   end
 end
 
-local OPT_TAB_H = WF.TOP + WF.BTN_H + 4   -- height of the options tab row
-
--- shows one options tab (page) and sizes the window to it
+-- shows one options tab (page)
 function WF:SelectOptionsTab(index)
   local tabs = self.optTabs
   local sel = tabs and tabs[index]
@@ -832,8 +936,160 @@ function WF:SelectOptionsTab(index)
   end
 
   self.db.optTab = sel.name
-  self.optionsMod.frame:SetHeight(OPT_TAB_H + sel.page:GetHeight())
-  if self.activeMod == self.optionsMod then self:ResizeMain() end
+end
+
+-- General page: the window (/wf show, hide, help) and the module switches
+-- (/wf enable <module> | /wf disable <module>)
+local function BuildGeneral(page, y)
+  local s = WF:AddSection(page, y, "Window")
+  s:ScaleSlider()
+  s:Check("Hide on login", "Start with the window hidden. /wf opens it",
+    function() return WF.db.hideOnLogin == true end,
+    function(on) WF.db.hideOnLogin = on end)
+  s:Buttons({
+    { "Hide window", function() WF:SetMainShown(false) end, "Reopen it with /wf" },
+    { "List commands", function() WF:PrintHelp() end, "Print the /wf commands in chat" },
+  })
+  y = s:Close()
+
+  s = WF:AddSection(page, y, "In combat")
+  s:Check("Collapse to the header", "Only the module buttons and status icons stay visible in combat",
+    function() return WF.db.combatCollapse ~= false end,
+    function(on)
+      WF.db.combatCollapse = on
+      WF:RefreshCombat()
+    end,
+    function() return WF.db.combatHide ~= true end)
+  s:Check("Hide completely", "The window comes back when combat ends",
+    function() return WF.db.combatHide == true end,
+    function(on)
+      WF.db.combatHide = on
+      WF:RefreshCombat()
+    end)
+  y = s:Close()
+
+  s = WF:AddSection(page, y, "Modules")
+  for i = 1, table.getn(WF.order) do
+    local mod = WF.modules[WF.order[i]]
+    s:Check(mod.title, nil,
+      function() return mod.db.enabled end,
+      function(on)
+        mod.db.enabled = on
+        WF:Refresh()
+      end)
+  end
+  return s:Close()
+end
+
+-- Announce page: one grid with every chat announcement (a row for each event,
+-- a column for each place it is said), and one editor for all the messages.
+-- The rows come from the modules: see M:OptionsAnnounce in the file header.
+local ANNOUNCE_COLS = {
+  { key = "say",     label = "Say",     tip = "Say it in /say" },
+  { key = "raid",    label = "Raid",    tip = "Say it in /raid, or in /party without a raid" },
+  { key = "whisper", label = "Whisper", tip = "Whisper it to the target" },
+  { key = "cd",      label = "CD",      tip = "When you try it on cooldown: tell the raid or party how long it still takes" },
+}
+local ANNOUNCE_COL_W = 44
+
+local function BuildAnnounce(page, y, rows)
+  local s = WF:AddSection(page, y, "Announce in chat")
+  local nCols = table.getn(ANNOUNCE_COLS)
+  -- pixels from the section's right edge to the middle of column c
+  local function Middle(c) return INSET + (nCols - c + 0.5) * ANNOUNCE_COL_W end
+
+  for c = 1, nCols do
+    local fs = s.frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    fs:SetPoint("CENTER", s.frame, "TOPRIGHT", -Middle(c), -(s.y + 8))
+    fs:SetText(ANNOUNCE_COLS[c].label)
+  end
+  s.y = s.y + 16
+
+  local lines = {}
+  for i = 1, table.getn(rows) do
+    local row = rows[i]
+    s:Label(row.label)
+    for c = 1, nCols do
+      local col = ANNOUNCE_COLS[c]
+      local key = row[col.key]   -- the setting behind this cell, on by default
+      if key then
+        s:CheckBox(Middle(c) - 12, row.label .. "\n" .. col.tip,
+          function() return row.mod.db[key] ~= false end,
+          function(on) row.mod.db[key] = on end)
+      else
+        local dash = s.frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        dash:SetPoint("CENTER", s.frame, "TOPRIGHT", -Middle(c), -(s.y + OPT_ROW_H / 2))
+        dash:SetText("-")
+      end
+    end
+    s.y = s.y + OPT_ROW_H
+    for k = 1, table.getn(row.lines) do
+      row.lines[k].mod = row.mod
+      table.insert(lines, row.lines[k])
+    end
+  end
+  y = s:Close()
+
+  -- the message editor: pick a message, edit it, see the result
+  s = WF:AddSection(page, y, "Messages")
+  local current
+  local picks = {}
+  local box, help, preview, buttons
+
+  local function Preview()
+    local text = box:GetText()
+    if not text or text == "" then text = current.default end
+    preview:SetText("|cffffd100Preview:|r " .. current.fill(text))
+  end
+
+  local function Pick(i)
+    current = lines[i]
+    for k = 1, table.getn(picks) do
+      if k == i then picks[k]:LockHighlight() else picks[k]:UnlockHighlight() end
+    end
+    box:ClearFocus()
+    box:SetText(current.mod.db[current.key] or current.default)
+    box:SetCursorPosition(0)
+    help:SetText(current.help)
+    if current.whisper then buttons[2]:Disable() else buttons[2]:Enable() end
+    Preview()
+  end
+
+  -- two message buttons in each row
+  for i = 1, table.getn(lines), 2 do
+    local pair = {}
+    for k = i, math.min(i + 1, table.getn(lines)) do
+      local index = k
+      table.insert(pair, { lines[k].label, function() Pick(index) end })
+    end
+    local made = s:Buttons(pair)
+    for k = 1, table.getn(made) do table.insert(picks, made[k]) end
+  end
+
+  box = s:Edit()
+  box:SetMaxLetters(200)
+  -- saved as you type; the default itself is not stored
+  box:SetScript("OnTextChanged", function()
+    local text = this:GetText()
+    if text == current.default then text = nil end
+    current.mod.db[current.key] = text
+    Preview()
+  end)
+  help = s:Text("", 2)
+  preview = s:Text("", 3)
+  preview:SetTextColor(1, 1, 1)
+  buttons = s:Buttons({
+    { "Reset", function()
+      box:SetText(current.default)
+      box:ClearFocus()
+    end, "Go back to the default message" },
+    { "Test in /say", function()
+      local text = box:GetText()
+      if text and text ~= "" then SendChatMessage(current.fill(text), "SAY") end
+    end, "Say the preview out loud" },
+  })
+  Pick(1)
+  return s:Close()
 end
 
 function WF:BuildOptions()
@@ -849,12 +1105,13 @@ function WF:BuildOptions()
   self.optTabs = {}
 
   -- one tab = one page; build(page, y) fills the page and returns the new y
+  local tallest = 0
   local function AddTab(name, build)
     local page = CreateFrame("Frame", nil, f)
     page:SetWidth(MAIN_W)
     page:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -OPT_TAB_H)
-    local y = build(page, 6)
-    page:SetHeight(y + 6)
+    local h = build(page, 0) - SECTION_GAP + WF.PAD
+    if h > tallest then tallest = h end
     page:Hide()
 
     local index = table.getn(WF.optTabs) + 1
@@ -863,64 +1120,24 @@ function WF:BuildOptions()
     table.insert(WF.optTabs, { name = name, page = page, btn = btn })
   end
 
-  -- General: window behaviour (/wf show, hide, help) and the module switches
-  -- (/wf enable <module> | /wf disable <module>)
-  AddTab("General", function(page, y)
-    y = WF:AddHeading(page, y, "Window")
-    y = WF:AddScaleSlider(page, y)
-    y = WF:AddCheck(page, y, "Collapse the window in combat",
-      function() return WF.db.combatCollapse ~= false end,
-      function(on)
-        WF.db.combatCollapse = on
-        WF:RefreshCombat()
-      end)
-    y = WF:AddCheck(page, y, "Hide the window in combat",
-      function() return WF.db.combatHide == true end,
-      function(on)
-        WF.db.combatHide = on
-        WF:RefreshCombat()
-      end)
-    y = WF:AddCheck(page, y, "Hide the window on login",
-      function() return WF.db.hideOnLogin == true end,
-      function(on) WF.db.hideOnLogin = on end)
-    y = WF:AddButtonRow(page, y, {
-      { "Hide window", function() WF:SetMainShown(false) end },
-      { "List commands", function() WF:PrintHelp() end },
-    })
-    local note = page:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    note:SetPoint("TOPLEFT", page, "TOPLEFT", WF.PAD, -y)
-    note:SetText("Reopen a hidden window with /wf")
-    y = y + 22
+  AddTab("General", BuildGeneral)
 
-    y = WF:AddHeading(page, y + 4, "Modules")
-    for i = 1, table.getn(WF.order) do
-      local mod = WF.modules[WF.order[i]]
-      y = WF:AddCheck(page, y, mod.title,
-        function() return mod.db.enabled end,
-        function(on)
-          mod.db.enabled = on
-          WF:Refresh()
-        end)
-    end
-    return y
-  end)
-
-  -- each module adds its own tabs: M:OptionsTabs() returns
-  -- { { name = "Tab", build = function(page, y) ... return y end }, ... }
-  -- (a module with only M:OptionsBuild(page, y) gets one tab of its own)
+  local rows = {}
   for i = 1, table.getn(self.order) do
     local mod = self.modules[self.order[i]]
-    if mod.OptionsTabs then
-      local list = mod:OptionsTabs()
-      for k = 1, table.getn(list) do
-        AddTab(list[k].name, list[k].build)
-      end
-    elseif mod.OptionsBuild then
-      AddTab(mod.short or mod.title, function(page, y)
-        y = WF:AddHeading(page, y, mod.title)
-        return mod:OptionsBuild(page, y)
-      end)
+    if mod.OptionsBuild then
+      AddTab(mod.short or mod.title, function(page, y) return mod:OptionsBuild(page, y) end)
     end
+    if mod.OptionsAnnounce then
+      local list = mod:OptionsAnnounce()
+      for k = 1, table.getn(list) do
+        list[k].mod = mod
+        table.insert(rows, list[k])
+      end
+    end
+  end
+  if table.getn(rows) > 0 then
+    AddTab("Announce", function(page, y) return BuildAnnounce(page, y, rows) end)
   end
 
   -- lay the tab buttons out in one row
@@ -930,7 +1147,9 @@ function WF:BuildOptions()
     local x, w = self:Column(i, n)
     btn:SetWidth(w)
     btn:SetPoint("TOPLEFT", f, "TOPLEFT", x, -self.TOP)
+    self.optTabs[i].page:SetHeight(tallest)
   end
+  f:SetHeight(OPT_TAB_H + tallest)
 
   -- open on the tab you used last
   local want = 1
