@@ -85,8 +85,12 @@ local announced = false
 local MAIN_W = 300    -- width of the main window
 local HEADER_H = 62   -- module buttons (with the close/collapse buttons) + status icon row, above the module content
 local COLLAPSED_PAD = 2  -- extra height under the header when collapsed
-local ICON_H = 18         -- height of the status icon row
-local SLOT_W = 50         -- width of one status icon slot (5 fit left of the cog)
+local ICON_H = 18         -- size of the status icons and the cog
+-- Distance between status icons. Five icons and the cog are evenly spaced, from
+-- the left edge of the first module button to the close button. It is 2/3 of the
+-- distance between module buttons, so the 1st and 4th icons line up with the
+-- 1st and 3rd module buttons.
+local SLOT_W = 154 / 3
 
 -- The layout grid: every tab uses the same side margin, the same gap between
 -- buttons and equal columns (see WF:Column), so buttons line up between tabs.
@@ -376,9 +380,11 @@ function WF:BuildMain()
 
   -- collapse / expand button, just left of the close button
   local collapse = CreateFrame("Button", nil, f)
-  collapse:SetWidth(20)
-  collapse:SetHeight(20)
-  collapse:SetPoint("TOPRIGHT", f, "TOPRIGHT", -36, -11)
+  -- its art fills less of the button than the close button's does: at this
+  -- size both look equally big
+  collapse:SetWidth(24)
+  collapse:SetHeight(24)
+  collapse:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -9)
   collapse:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
   collapse:SetScript("OnClick", function()
     if WF:CombatLocked() then return end   -- the window is held collapsed in combat
@@ -390,9 +396,9 @@ function WF:BuildMain()
   -- options button (a cog icon): right end of the status icon row, in the
   -- fixed header, so it stays put when the window expands or collapses
   local optBtn = CreateFrame("Button", nil, f)
-  optBtn:SetWidth(20)
-  optBtn:SetHeight(20)
-  optBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -WF.PAD, -35)
+  optBtn:SetWidth(ICON_H)
+  optBtn:SetHeight(ICON_H)
+  optBtn:SetPoint("TOPLEFT", f, "TOPLEFT", WF.PAD + 5 * SLOT_W, -36)
   optBtn:SetNormalTexture(OPTIONS_ICON)
   optBtn:SetPushedTexture(OPTIONS_ICON)
   optBtn:GetPushedTexture():SetVertexColor(0.6, 0.6, 0.6)
@@ -579,12 +585,12 @@ function WF:CreateStatusIcon(key)
   holder:Hide()
 
   local icon = holder:CreateTexture(nil, "ARTWORK")
-  icon:SetWidth(ICON_H - 2)
-  icon:SetHeight(ICON_H - 2)
+  icon:SetWidth(ICON_H)
+  icon:SetHeight(ICON_H)
   icon:SetPoint("LEFT", holder, "LEFT", 0, 0)
 
   local text = holder:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  text:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+  text:SetPoint("LEFT", icon, "RIGHT", 3, 0)
 
   WF:SetTooltip(holder, key)
 
