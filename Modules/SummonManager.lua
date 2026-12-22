@@ -1117,7 +1117,7 @@ function M:OnDisable()
 end
 
 ----------------------------------------------------------------------
--- options: the Summon page, and this module's rows on the Announce page
+-- options: the Summon page, and this module's rows on the Chat page
 ----------------------------------------------------------------------
 function M:OptionsBuild(page, y)
   local s = WF:AddSection(page, y, "Auto summon")
@@ -1138,7 +1138,64 @@ function M:OptionsBuild(page, y)
     function() return M.db.holdSecs or HOLD_SECS end,
     function(n) M.db.holdSecs = n end)
   s:Text("Members who typed 123 in chat in the last 3 minutes, oldest first. Pauses in combat.", 2)
+  y = s:Close()
+
+  -- /wf summon ignore <zone> | unignore <zone> | list
+  s = WF:AddSection(page, y, "Ignored zones")
+  s:Text("Members in these zones are never auto summoned. Dungeons, raids and battlegrounds are already covered.", 2)
+  local box = s:Edit()
+  local function Run(on)
+    if not M:SetIgnored(box:GetText(), on) then
+      WF:Print("Type a zone name in the box first.")
+    end
+  end
+  s:Buttons({
+    { "Add", function() Run(true) end, "Ignore the zone in the box" },
+    { "Remove", function() Run(false) end, "Stop ignoring the zone in the box" },
+    { "List", function() M:OnSlash("list") end, "Print the full list in chat" },
+  })
+  self.ignoreText = s:Text("", 3)
+  self.ignoreText:SetTextColor(1, 1, 1)
+  self:UpdateIgnoreText()
   return s:Close()
+end
+
+-- your own ignored zones, sorted ("Moonglade"; they are stored in lower case)
+function M:IgnoredZones()
+  local list = {}
+  for z in pairs(self.db.ignore or {}) do
+    local name = string.gsub(z, "(%a)([%w']*)", function(a, b) return string.upper(a) .. b end)
+    table.insert(list, name)
+  end
+  table.sort(list)
+  return list
+end
+
+function M:UpdateIgnoreText()
+  if not self.ignoreText then return end   -- the options were not opened yet
+  local list = self:IgnoredZones()
+  local text = "none"
+  if table.getn(list) > 0 then text = table.concat(list, ", ") end
+  self.ignoreText:SetText("|cffffd100Added by you:|r " .. text)
+end
+
+-- adds or removes an ignored zone; false when `zone` is empty
+function M:SetIgnored(zone, on)
+  zone = string.gsub(zone or "", "^%s*(.-)%s*$", "%1")
+  if zone == "" then return false end
+  self.db.ignore = self.db.ignore or {}
+  local key = string.lower(zone)
+  if on then
+    self.db.ignore[key] = true
+    WF:Print("Treating '" .. zone .. "' as an instance: members there are skipped.")
+  elseif self.db.ignore[key] then
+    self.db.ignore[key] = nil
+    WF:Print("No longer ignoring '" .. zone .. "'.")
+  else
+    WF:Print("'" .. zone .. "' is not in your list of ignored zones.")
+  end
+  self:UpdateIgnoreText()
+  return true
 end
 
 function M:OptionsAnnounce()
@@ -1172,21 +1229,13 @@ function M:OnSlash(args)
   elseif cmd == "target" or cmd == "summon" then
     self:SummonTarget()
   elseif cmd == "ignore" and rest ~= "" then
-    self.db.ignore = self.db.ignore or {}
-    self.db.ignore[string.lower(rest)] = true
-    WF:Print("Treating '" .. rest .. "' as an instance: members there are skipped.")
+    self:SetIgnored(rest, true)
   elseif cmd == "unignore" and rest ~= "" then
-    if self.db.ignore then self.db.ignore[string.lower(rest)] = nil end
-    WF:Print("No longer ignoring '" .. rest .. "'.")
+    self:SetIgnored(rest, false)
   elseif cmd == "list" then
-    local any = false
-    if self.db.ignore then
-      for z in pairs(self.db.ignore) do
-        WF:Print("ignored zone: " .. z)
-        any = true
-      end
-    end
-    if not any then WF:Print("No custom ignored zones.") end
+    local list = self:IgnoredZones()
+    for i = 1, table.getn(list) do WF:Print("ignored zone: " .. list[i]) end
+    if table.getn(list) == 0 then WF:Print("No custom ignored zones.") end
   else
     WF:Print("Summon Manager: auto | 123 [on|off] | target | ignore <zone> | unignore <zone> | list")
   end

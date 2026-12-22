@@ -44,8 +44,11 @@
         -- optional: adds a page to the Options panel, named after `short`.
         -- Fill it with sections (see WF:AddSection) and return the new y.
     end
+    function M:OptionsAlerts(page, y)
+        -- optional: adds sections to the shared Alerts page, the same way
+    end
     function M:OptionsAnnounce()
-        -- optional: adds rows to the Announce page. Return a list of
+        -- optional: adds rows to the Chat page. Return a list of
         -- { label = "Event", say = k, raid = k, whisper = k, cd = k, lines = {
         --     { label = "Message", key = k, default = "...", help = "...",
         --       fill = function(line) return filledLine end } } }
@@ -371,7 +374,9 @@ function WF:BuildMain()
   f:EnableMouse(true)
   f:SetClampedToScreen(true)
   f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", function() this:StartMoving() end)
+  f:SetScript("OnDragStart", function()
+    if not WF.db.locked then this:StartMoving() end
+  end)
   f:SetScript("OnDragStop", function()
     this:StopMovingOrSizing()
     SavePosition(this, "main")
@@ -943,6 +948,9 @@ end
 local function BuildGeneral(page, y)
   local s = WF:AddSection(page, y, "Window")
   s:ScaleSlider()
+  s:Check("Lock position", "The window and the Soulstone reminder can't be dragged",
+    function() return WF.db.locked == true end,
+    function(on) WF.db.locked = on end)
   s:Check("Hide on login", "Start with the window hidden. /wf opens it",
     function() return WF.db.hideOnLogin == true end,
     function(on) WF.db.hideOnLogin = on end)
@@ -981,7 +989,7 @@ local function BuildGeneral(page, y)
   return s:Close()
 end
 
--- Announce page: one grid with every chat announcement (a row for each event,
+-- Chat page: one grid with every chat announcement (a row for each event,
 -- a column for each place it is said), and one editor for all the messages.
 -- The rows come from the modules: see M:OptionsAnnounce in the file header.
 local ANNOUNCE_COLS = {
@@ -1116,15 +1124,20 @@ function WF:BuildOptions()
 
     local index = table.getn(WF.optTabs) + 1
     local btn = WF:CreateButton(f, name, 60, WF.BTN_H)
+    if btn.SetTextFontObject then   -- the small font: five names fit in one row
+      btn:SetTextFontObject(GameFontNormalSmall)
+      btn:SetHighlightFontObject(GameFontHighlightSmall)
+    end
     btn:SetScript("OnClick", function() WF:SelectOptionsTab(index) end)
     table.insert(WF.optTabs, { name = name, page = page, btn = btn })
   end
 
   AddTab("General", BuildGeneral)
 
-  local rows = {}
+  local rows, alerts = {}, {}
   for i = 1, table.getn(self.order) do
     local mod = self.modules[self.order[i]]
+    if mod.OptionsAlerts then table.insert(alerts, mod) end
     if mod.OptionsBuild then
       AddTab(mod.short or mod.title, function(page, y) return mod:OptionsBuild(page, y) end)
     end
@@ -1136,8 +1149,14 @@ function WF:BuildOptions()
       end
     end
   end
+  if table.getn(alerts) > 0 then
+    AddTab("Alerts", function(page, y)
+      for i = 1, table.getn(alerts) do y = alerts[i]:OptionsAlerts(page, y) end
+      return y
+    end)
+  end
   if table.getn(rows) > 0 then
-    AddTab("Announce", function(page, y) return BuildAnnounce(page, y, rows) end)
+    AddTab("Chat", function(page, y) return BuildAnnounce(page, y, rows) end)
   end
 
   -- lay the tab buttons out in one row
