@@ -106,6 +106,19 @@ function WF:Print(msg)
   DEFAULT_CHAT_FRAME:AddMessage("|cff9370dbWarlockFamiliar:|r " .. msg)
 end
 
+-- sends `text` to /raid, or to /party when not in a raid. Returns false (and
+-- sends nothing) without a group.
+function WF:SendGroup(text)
+  if GetNumRaidMembers() > 0 then
+    SendChatMessage(text, "RAID")
+  elseif GetNumPartyMembers() > 0 then
+    SendChatMessage(text, "PARTY")
+  else
+    return false
+  end
+  return true
+end
+
 function WF.FormatTime(sec)
   if not sec or sec <= 0 then return "0s" end
   sec = math.floor(sec + 0.5)

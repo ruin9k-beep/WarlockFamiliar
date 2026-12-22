@@ -26,7 +26,7 @@
   who are near you and members you summoned a moment ago. It prefers living
   members in another zone, then living members who are far away in your zone.
 
-  When a Ritual of Summoning starts, the addon can say a line in /say and
+  When a Ritual of Summoning starts, the addon can say a line in /say and /raid and
   whisper the target (both editable in the Options panel, with
   %t = target name and %z = zone). Nothing is announced for a dead target, a
   non-player, yourself, or when there is no target.
@@ -654,6 +654,7 @@ end
 ----------------------------------------------------------------------
 function M:Announce()
   local doSay = self.db.say ~= false
+  local doRaid = self.db.raid ~= false
   local doWhisper = self.db.whisper ~= false
 
   -- who is it for: the member a click here aimed at, else your player target
@@ -672,7 +673,7 @@ function M:Announce()
   self.summoned[name] = GetTime()        -- Auto summon leaves them alone for a while
   self.ritualFor = name                  -- unmarked again if the cast is interrupted
 
-  if not doSay and not doWhisper then return end
+  if not doSay and not doRaid and not doWhisper then return end
   if UnitIsDeadOrGhost(unit) then return end   -- nothing is announced for the dead
 
   -- 30 second cooldown per target; a different target is announced right away
@@ -687,11 +688,13 @@ function M:Announce()
 
   local zone = GetRealZoneText() or ""
 
-  if doSay then
+  if doSay or doRaid then
     local line = self.db.sayLine
     if line == nil then line = DEFAULT_SAY end
     if line ~= "" then
-      SendChatMessage(FillText(line, name, zone), "SAY")
+      local text = FillText(line, name, zone)
+      if doSay then SendChatMessage(text, "SAY") end
+      if doRaid then WF:SendGroup(text) end
     end
   end
 
@@ -1168,6 +1171,9 @@ function M:OptionsSummon(parent, y)
   y = WF:AddCheck(parent, y, "Announce Ritual of Summoning in /say",
     function() return M.db.say ~= false end,
     function(on) M.db.say = on end)
+  y = WF:AddCheck(parent, y, "Announce it in /raid (or /party) too",
+    function() return M.db.raid ~= false end,
+    function(on) M.db.raid = on end)
   y = WF:AddCheck(parent, y, "Whisper the summon target",
     function() return M.db.whisper ~= false end,
     function(on) M.db.whisper = on end)
@@ -1179,7 +1185,7 @@ function M:OptionsSummon(parent, y)
 
   local sayLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   sayLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
-  sayLabel:SetText("Message in /say:")
+  sayLabel:SetText("Message in /say and /raid:")
   y = y + 22
   local sayBox = WF:AddEditBox(parent, 20, y, 256)
   sayBox:SetMaxLetters(200)

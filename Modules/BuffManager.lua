@@ -25,7 +25,7 @@
 
   (Ritual of Summoning announcements now live in the Summon Manager.)
 
-  When you start casting Ritual of Souls, the addon says a line in /say
+  When you start casting Ritual of Souls, the addon says a line in /say and /raid
   (default: asking people to click the portal for healthstones). The line, and
   turning it off, are in the Options panel.
 
@@ -108,7 +108,7 @@ local STONES = {
     splitClick = true, plainUse = true, buffs = { "Felstone" } },
 }
 
--- Ritual of Souls announcement (in /say when the cast starts)
+-- Ritual of Souls announcement (in /say and /raid when the cast starts)
 local ROS_SPELL = "Ritual of Souls"
 local ROS_DEFAULT_LINE = "Ritual of Souls! Click the portal for free healthstones!"
 
@@ -2018,13 +2018,16 @@ function M:OptionsAnnounce(parent, y)
   y = WF:AddCheck(parent, y, "Announce Ritual of Souls in /say",
     function() return M.db.rosAnnounce ~= false end,
     function(on) M.db.rosAnnounce = on end)
+  y = WF:AddCheck(parent, y, "Announce it in /raid (or /party) too",
+    function() return M.db.rosRaid ~= false end,
+    function(on) M.db.rosRaid = on end)
   y = WF:AddCheck(parent, y, "Announce its cooldown in /raid (or /party)",
     function() return M.db.rosCdAnnounce ~= false end,
     function(on) M.db.rosCdAnnounce = on end)
 
   local rosLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   rosLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
-  rosLabel:SetText("Message in /say when the cast starts:")
+  rosLabel:SetText("Message when the cast starts:")
   y = y + 22
 
   local rosBox = WF:AddEditBox(parent, 20, y, 256)
@@ -2260,17 +2263,20 @@ function M:OnEnable()
   self:Refresh()
 end
 
--- Says the configured line in /say when you start casting Ritual of Souls.
+-- Says the configured line in /say and /raid (or /party) when you start casting Ritual of Souls.
 -- A restarted cast within 10 seconds is not announced a second time.
 function M:AnnounceRitual()
-  if self.db.rosAnnounce == false then return end
+  local doSay = self.db.rosAnnounce ~= false
+  local doRaid = self.db.rosRaid ~= false
+  if not doSay and not doRaid then return end
 
   local line = self.db.rosLine
   if line == nil then line = ROS_DEFAULT_LINE end
   if line == "" then return end
 
   if not WF:Due(self, "tRos", 10) then return end
-  SendChatMessage(line, "SAY")
+  if doSay then SendChatMessage(line, "SAY") end
+  if doRaid then WF:SendGroup(line) end
 end
 
 -- /raid (or /party) line when Ritual of Souls is tried on cooldown; without a
@@ -2281,13 +2287,7 @@ function M:AnnounceRitualCooldown(left)
   if self.db.rosCdAnnounce == false then return end
   if not WF:Due(self, "tRosCd", ROS_CD_REPEAT) then return end
   local text = ROS_SPELL .. " is on cooldown: " .. WF.FormatTime(left) .. " left."
-  if GetNumRaidMembers() > 0 then
-    SendChatMessage(text, "RAID")
-  elseif GetNumPartyMembers() > 0 then
-    SendChatMessage(text, "PARTY")
-  else
-    WF:Print(text)
-  end
+  if not WF:SendGroup(text) then WF:Print(text) end
 end
 
 -- The game's "not ready yet" error does not say which spell it is about, so the
@@ -2367,13 +2367,7 @@ function M:AnnounceSoulstone()
   local text = FillSoulText(line, p.name, math.ceil(self:SoulCooldownLeft() / 60))
 
   if doSay then SendChatMessage(text, "SAY") end
-  if doRaid then
-    if GetNumRaidMembers() > 0 then
-      SendChatMessage(text, "RAID")
-    elseif GetNumPartyMembers() > 0 then
-      SendChatMessage(text, "PARTY")
-    end
-  end
+  if doRaid then WF:SendGroup(text) end
 end
 
 function M:OnEvent(event, a1, a2)
