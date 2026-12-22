@@ -68,15 +68,10 @@
     -- even when the window is collapsed: a small icon with short text next to it, the
     -- text green when "active" and red when not. A module creates one in
     -- OnLoad and drives it:
-    local ind = WF:CreateStatusIcon("key")
+    local ind = WF:CreateStatusIcon("key", 46)   -- 46: slot width, optional
     WF:SetStatusIconShown(ind, true)
     ind:Set(isActive, "DA", iconTexture, "tooltip text")
     ind.onClick = function(mouse) ... end   -- optional; mouse = "LeftButton" / "RightButton"
-
-    -- one full-width button can sit under the status icons, also visible when
-    -- the window is collapsed. The header grows while it is shown:
-    WF:SetHeaderButton("Label", "tooltip text", function() ... end)
-    WF:SetHeaderButton(nil)   -- hides it
 
   Then add the file to WarlockFamiliar.toc.
 ]]
@@ -91,11 +86,11 @@ local MAIN_W = 300    -- width of the main window
 local HEADER_H = 62   -- module buttons (with the close/collapse buttons) + status icon row, above the module content
 local COLLAPSED_PAD = 2  -- extra height under the header when collapsed
 local ICON_H = 18         -- size of the status icons and the cog
--- Distance between status icons. Five icons and the cog are evenly spaced, from
--- the left edge of the first module button to the close button. It is 2/3 of the
--- distance between module buttons, so the 1st and 4th icons line up with the
--- 1st and 3rd module buttons.
-local SLOT_W = 154 / 3
+-- The status icon row runs from the left edge of the first module button to the
+-- cog, which sits under the close button. Each icon has a slot as wide as its
+-- longest text needs, so the gaps between neighbours are the same.
+local COG_X = 770 / 3
+local SLOT_W = 46         -- default slot width
 
 -- The layout grid: every tab uses the same side margin, the same gap between
 -- buttons and equal columns (see WF:Column), so buttons line up between tabs.
@@ -107,8 +102,7 @@ WF.CONTENT_W = MAIN_W - 2 * WF.PAD   -- width between the side margins
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- the Engineering profession icon (a cog); it ships with every 1.12 client
 local OPTIONS_ICON = "Interface\\Icons\\Trade_Engineering"
-local HEADER_BTN_Y = 60    -- top of the optional header button, under the status icons
-local headerH = HEADER_H  -- current header height: taller while the header button is shown
+local headerH = HEADER_H  -- header height (fixed)
 
 ----------------------------------------------------------------------
 -- client mods (optional): SuperWoW and Nampower add extra Lua functions.
@@ -369,14 +363,6 @@ function WF:BuildMain()
 
   f.head, f.divider, f.shade = head, divider, shade
 
-  -- optional full-width button under the status icons (see WF:SetHeaderButton)
-  local hb = self:CreateButton(f, "", self.CONTENT_W, self.BTN_H)
-  hb:SetPoint("TOPLEFT", f, "TOPLEFT", self.PAD, -HEADER_BTN_Y)
-  hb:SetScript("OnClick", function() this.onClick() end)
-  self:SetTooltip(hb, "")
-  hb:Hide()
-  f.headerBtn = hb
-
   f:SetMovable(true)
   f:EnableMouse(true)
   f:SetClampedToScreen(true)
@@ -412,7 +398,7 @@ function WF:BuildMain()
   local optBtn = CreateFrame("Button", nil, f)
   optBtn:SetWidth(ICON_H)
   optBtn:SetHeight(ICON_H)
-  optBtn:SetPoint("TOPLEFT", f, "TOPLEFT", WF.PAD + 5 * SLOT_W, -36)
+  optBtn:SetPoint("TOPLEFT", f, "TOPLEFT", WF.PAD + COG_X, -36)
   optBtn:SetNormalTexture(OPTIONS_ICON)
   optBtn:SetPushedTexture(OPTIONS_ICON)
   optBtn:GetPushedTexture():SetVertexColor(0.6, 0.6, 0.6)
@@ -565,7 +551,7 @@ function WF:ResizeMain()
     m:SetHeight(headerH + COLLAPSED_PAD)
     return
   end
-  m.head:SetHeight(headerH)
+  m.head:SetHeight(HEADER_H)
   m.divider:Show()
   m.shade:Show()
   local mod = self.activeMod
@@ -585,15 +571,25 @@ local function IconSet(ind, active, text, tex, tip)
   else
     ind.text:SetTextColor(1, 0.25, 0.25)   -- red
   end
-  ind.holder.tooltipText = tip or text or ind.key
+  tip = tip or text or ind.key
+  if ind.holder.tooltipText ~= tip then
+    ind.holder.tooltipText = tip
+    -- the mouse is on it: show the new text right away
+    if GameTooltip:IsOwned(ind.holder) then
+      GameTooltip:SetText(tip, 1, 1, 1, 1, 1)
+      GameTooltip:Show()   -- fits its size to the new text
+    end
+  end
 end
 
 -- Creates a status icon (hidden until WF:SetStatusIconShown). Update it with
 -- ind:Set(active, text, iconTexture, tooltip)
-function WF:CreateStatusIcon(key)
+-- slot: width of the icon, its text and the gap after it (optional)
+function WF:CreateStatusIcon(key, slot)
+  slot = slot or SLOT_W
   -- a Button so the icon and its text can be clicked (left and right)
   local holder = CreateFrame("Button", nil, self.main)
-  holder:SetWidth(SLOT_W)
+  holder:SetWidth(slot)
   holder:SetHeight(ICON_H)
   holder:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   holder:Hide()
@@ -608,7 +604,8 @@ function WF:CreateStatusIcon(key)
 
   WF:SetTooltip(holder, key)
 
-  local ind = { key = key, holder = holder, icon = icon, text = text, shown = false, Set = IconSet }
+  local ind = { key = key, holder = holder, icon = icon, text = text, shown = false, Set = IconSet,
+                slot = slot }
   holder.ind = ind
   holder:SetScript("OnClick", function()
     local i = this.ind
@@ -632,56 +629,15 @@ function WF:LayoutHeader()
   local main = self.main
   if not main then return end
 
-  local n = 0
+  local x = self.PAD
   for i = 1, table.getn(self.statusIcons) do
     local ind = self.statusIcons[i]
     if ind.shown then
       ind.holder:ClearAllPoints()
-      ind.holder:SetPoint("TOPLEFT", main, "TOPLEFT", self.PAD + n * SLOT_W, -36)
-      n = n + 1
+      ind.holder:SetPoint("TOPLEFT", main, "TOPLEFT", x, -36)
+      x = x + ind.slot
     end
   end
-end
-
--- Shows the full-width header button with this label, or hides it (label nil).
--- The header grows to make room, and everything below it moves along.
-function WF:SetHeaderButton(label, tip, onClick)
-  local m = self.main
-  if not m then return end
-  local b = m.headerBtn
-  if label then
-    if b.label ~= label then
-      b.label = label
-      b:SetText(label)
-    end
-    b.tooltipText = tip or label
-    b.onClick = onClick
-    b:Show()
-  else
-    b:Hide()
-  end
-
-  local h = HEADER_H
-  if label then h = HEADER_BTN_Y + self.BTN_H + 6 end
-  if h == headerH then return end
-  headerH = h
-  for _, t in pairs({ m.divider, m.shade }) do
-    local y = -h
-    if t == m.shade then y = y - 2 end
-    t:ClearAllPoints()
-    t:SetPoint("TOPLEFT", m, "TOPLEFT", 0, y)
-    t:SetPoint("TOPRIGHT", m, "TOPRIGHT", 0, y)
-  end
-  for _, mod in pairs(self.modules) do self:PlaceContent(mod) end
-  if self.optionsMod then self:PlaceContent(self.optionsMod) end
-  self:ResizeMain()
-end
-
--- puts a content frame directly under the header
-function WF:PlaceContent(mod)
-  if not mod.frame then return end
-  mod.frame:ClearAllPoints()
-  mod.frame:SetPoint("TOPLEFT", self.main, "TOPLEFT", 0, -headerH)
 end
 
 -- changes a module's content height (and the window's, if it is shown)
