@@ -11,28 +11,34 @@
   Clicking an icon:
     * Healthstone  - left-click uses it (if you have one off cooldown),
                      otherwise creates one. Right-click casts Ritual of Souls.
-    * Soulstone    - left-click uses it on your friendly target. It NEVER
-                     targets yourself: with no friendly player target (or with
-                     yourself targeted) nothing is used. There is no way to
-                     soulstone yourself from this addon. A drop-down on the
-                     line picks a group member; right-click uses the stone
-                     on that player. If you have none, left-click creates one.
+    * Soulstone    - a drop-down on the line picks a group member. With a
+                     stone in your bags, left-click and right-click both use
+                     it on that player. If you have none, left-click creates
+                     one. There is no way to soulstone yourself from this
+                     addon.
     * Spellstone / Firestone - creates one if missing
-    * Voidstone / Felstone   - left-click casts the Create spell, right-click
-                     uses the item from your bags
+    * Voidstone / Felstone   - uses the item from your bags (left-click or
+                     right-click); if you have none, left-click creates one
     * buffs        - casts the buff on yourself if it is missing
   Clicking the TEXT of a line does exactly the same as clicking its icon
   (left-click, right-click and shift-click).
 
   (Ritual of Summoning announcements now live in the Summon Manager.)
 
-  When you start casting Ritual of Souls, the addon says a line in /say
+  When you start casting Ritual of Souls, the addon says a line in /say and /raid
   (default: asking people to click the portal for healthstones). The line, and
   turning it off, are in the Options panel.
 
+  Trying to cast Ritual of Souls while it is on cooldown (from this addon, an
+  action bar, a macro or the spellbook) tells your raid or party how long it
+  still takes, at most once every five seconds.
+
   Right-clicking the Unending Breath or Detect Invisibility icon casts that
   buff on the next in-range raid/party member who does not have it yet. Keep
-  right-clicking to work through the group. When every online, living member
+  right-clicking to work through the group. A click during the global cooldown
+  or another cast does nothing, and a member whose cast failed stays next in
+  line (out of sight or out of range: they are retried a few seconds later, so
+  they do not hold up the rest). When every online, living member
   has both buffs, "RAID BUFFED" is printed in your chat window.
 
   /wf buffs                  toggle window
@@ -81,10 +87,9 @@ local BUFFS = {
 
 -- Warlock stones. match = lowercase text found in the item name.
 -- use         = clicking the icon uses the stone from your bags
--- soul        = use on the friendly target if there is one
+-- soul        = use on the group member picked in the drop-down
 -- rightSpell  = spell cast on right-click (if known)
--- (Soulstone: a click needs a friendly player target and never targets
---  yourself; there is no self-soulstone option.)
+-- (Soulstone: never used on yourself; there is no self-soulstone option.)
 -- Healthstone (1) and Soulstone (2) start in the main list; the rest in the extras.
 local STONES = {
   { label = "Healthstone", match = "healthstone", create = "Create Healthstone",
@@ -97,7 +102,8 @@ local STONES = {
               "lesser soulstone", "minor soulstone" } },
   { label = "Spellstone",  match = "spellstone",  create = "Create Spellstone" },
   { label = "Firestone",   match = "firestone",   create = "Create Firestone" },
-  -- splitClick = left-click casts the Create spell, right-click uses the item
+  -- splitClick = the buff is tracked while clicks stay available: a click uses
+  --              the item, or creates one when there is none in your bags
   -- plainUse   = use the item with no self-cast flag (it may need a target)
   { label = "Voidstone",   match = "voidstone",   create = "Create Voidstone",
     splitClick = true, plainUse = true, buffs = { "Voidstone" } },
@@ -105,16 +111,19 @@ local STONES = {
     splitClick = true, plainUse = true, buffs = { "Felstone" } },
 }
 
--- Ritual of Souls announcement (in /say when the cast starts)
+-- Ritual of Souls announcement (in /say and /raid when the cast starts)
 local ROS_SPELL = "Ritual of Souls"
 local ROS_DEFAULT_LINE = "Ritual of Souls! Click the portal for free healthstones!"
 
--- Soulstone announcement: /say and /raid (or /party) when a Soulstone is cast
--- on a player. In the message  %t  is the target's name,  %s  the SERVER time
--- now and  %r  the SERVER time the Soulstone is ready again (30 minutes later).
+-- Soulstone announcement: /say and /raid (or /party) when a Soulstone has been
+-- used on a player. In the message  %t  is the target's name,  %m  the minutes
+-- until the next Soulstone is available,  %s  the SERVER time now and  %r  the
+-- SERVER time the Soulstone is ready again.
 local SS_CAST = "Soulstone Resurrection"   -- name of the spell the stone casts
 local SS_COOLDOWN_MIN = 30
-local SS_DEFAULT_LINE = "Soulstone on %t at %s server time. Ready again at %r."
+local SS_DEFAULT_LINE = "Soulstone on %t. Next Soulstone in %m min. Server time: %s."
+-- the default before %m existed; the options panel may have saved it
+local SS_OLD_DEFAULT = "Soulstone on %t at %s server time. Ready again at %r."
 
 -- server time (GetGameTime) plus `addMin` minutes, as "HH:MM"
 local function ServerTimeText(addMin)
@@ -124,11 +133,13 @@ local function ServerTimeText(addMin)
   return string.format("%02d:%02d", math.floor(total / 60), math.mod(total, 60))
 end
 
--- fills in %t (target), %s (server time now) and %r (server time ready again)
-local function FillSoulText(line, name)
+-- fills in %t (target), %m (minutes left), %s (server time now) and %r (server
+-- time ready again)
+local function FillSoulText(line, name, minutes)
   local now = ServerTimeText(0)
-  local ready = ServerTimeText(SS_COOLDOWN_MIN)
+  local ready = ServerTimeText(minutes)
   line = string.gsub(line, "%%t", function() return name end)
+  line = string.gsub(line, "%%m", function() return tostring(minutes) end)
   line = string.gsub(line, "%%s", function() return now end)
   line = string.gsub(line, "%%r", function() return ready end)
   return line
@@ -138,8 +149,11 @@ local M = WF:RegisterModule("buffs", {
   title = "Buff Manager",
   short = "Buffs",
   minLevel = 1,
-  interval = 0.5,
-  events = { "PLAYER_AURAS_CHANGED", "SPELLCAST_START", "SPELLCAST_CHANNEL_START",
+  interval = 0.2,
+  events = { "BAG_UPDATE", "BAG_UPDATE_COOLDOWN", "UNIT_INVENTORY_CHANGED",
+             "PLAYER_AURAS_CHANGED", "SPELLCAST_START", "SPELLCAST_CHANNEL_START",
+             "SPELLCAST_STOP", "SPELLCAST_FAILED", "SPELLCAST_INTERRUPTED",
+             "SPELLCAST_DELAYED", "UI_ERROR_MESSAGE",
              "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" },
 })
 
@@ -169,8 +183,10 @@ function M:ScanBuffs()
       name = fs and fs:GetText()
     end
     if name then
+      local left = GetPlayerBuffTimeLeft(idx) or 0
       found[string.lower(name)] = {
-        left = GetPlayerBuffTimeLeft(idx) or 0,
+        left = left,
+        endsAt = left > 0 and GetTime() + left or nil,   -- nil: no duration
         tex = GetPlayerBuffTexture(idx)
       }
     end
@@ -365,6 +381,7 @@ end
 -- raid buffing: Unending Breath / Detect Invisibility on group members
 ----------------------------------------------------------------------
 local RECENT_SECS = 6  -- don't re-target a member while our cast is landing
+local FAIL_WAIT = 1.5  -- an error this soon after a group-buff cast is about that cast
 local CHECK_DELAY = 4  -- seconds after a raid-buff cast before checking for "RAID BUFFED"
 
 -- Casts `spell` on a specific unit without permanently changing your
@@ -524,10 +541,51 @@ function M:AllBuffed(members)
   return any
 end
 
+-- errors about the member rather than about you: skip them for a few seconds
+local function IsMemberError(msg)
+  if not msg then return false end
+  if msg == SPELL_FAILED_LINE_OF_SIGHT or msg == SPELL_FAILED_OUT_OF_RANGE
+     or msg == SPELL_FAILED_AURA_BOUNCED then
+    return true
+  end
+  local lower = string.lower(msg)
+  return string.find(lower, "line of sight", 1, true) ~= nil
+         or string.find(lower, "out of range", 1, true) ~= nil
+         or string.find(lower, "more powerful spell", 1, true) ~= nil
+end
+
+-- The game refused a cast. If that was our group buff, the member was not
+-- buffed: forget the cast, so the next click tries them again. `msg` is the
+-- error text (nil from SPELLCAST_FAILED, which can come before or after it).
+function M:RaidCastFailed(msg)
+  local c = self.raidCast
+  if not c then return end
+  if GetTime() - c.t > FAIL_WAIT then
+    self.raidCast = nil
+    return
+  end
+  c.failed = true
+  self.checkAt = nil
+  lastCastAt = 0            -- nothing was cast, so our own GCD guard is off
+  if msg and IsMemberError(msg) then
+    self.recent[c.key] = c.t
+  else
+    self.recent[c.key] = nil
+  end
+  if msg then self.raidCast = nil end
+end
+
 -- Casts buff `b` on the first in-range group member who lacks it.
 function M:BuffRaid(b)
-  -- too early to cast: ignore the click, so nobody is marked as buffed
-  if OnGcd(FirstKnownSpell(b.spells)) then return end
+  -- impossible to cast now (global cooldown, or another spell is being cast):
+  -- ignore the click, so nobody is marked as buffed
+  local known = FirstKnownSpell(b.spells)
+  if OnGcd(known) then return end
+  if self.castUntil and GetTime() < self.castUntil then return end
+  if self:OutOfMana(known) then
+    WF:Print("Not enough mana for " .. known .. ".")
+    return
+  end
 
   -- group scans read every member's buffs: at most once a second
   if not WF:Due(self, "tRaid", 1) then return end
@@ -559,8 +617,12 @@ function M:BuffRaid(b)
   end
 
   if target then
-    self.recent[target.name .. ":" .. b.key] = now
+    -- noted before the cast: the game can refuse it right inside the call
+    local cast = { key = target.name .. ":" .. b.key, t = now }
+    self.recent[cast.key] = now
+    self.raidCast = cast
     CastOnUnit(castName, target.unit)
+    if cast.failed then return end
     WF:Print(b.label .. " -> " .. target.name)
     self.checkAt = now + CHECK_DELAY
     return
@@ -629,47 +691,34 @@ function M:RunAction(action)
     end
 
     if action.soul then
-      if action.toSelected then
-        -- right-click: use it on the player picked in the drop-down.
-        -- Only group members other than yourself can ever be chosen.
-        local name = M.cdb.soulTarget
-        if not name or name == "" then
-          WF:Print("Pick a player with the Soulstone arrow first.")
-          return
-        end
-        local unit = FindGroupUnit(name)
-        if not unit then
-          WF:Print(name .. " is not in your group.")
-        elseif not UnitIsConnected(unit) or UnitIsDeadOrGhost(unit) then
-          WF:Print(name .. " must be online and alive to be soulstoned.")
-        else
-          local hadTarget = UnitExists("target")
-          local sameTarget = hadTarget and UnitIsUnit("target", unit)
-          if not sameTarget then TargetUnit(unit) end
-          if UnitIsUnit("target", unit) and not UnitIsUnit("target", "player") then
-            self.ssPending = { name = name, t = GetTime() }
-            self.soulUsedAt = GetTime()
-            UseBagItem(bag, slot)
-          end
-          -- answer / cancel a pending target cursor, never onto yourself
-          if SpellIsTargeting() then
-            if UnitIsUnit(unit, "player") then SpellStopTargeting() else SpellTargetUnit(unit) end
-          end
-          if not sameTarget then
-            if hadTarget then TargetLastTarget() else ClearTarget() end
-          end
-        end
-      elseif UnitExists("target") and UnitIsPlayer("target")
-             and UnitIsFriend("player", "target")
-             and not UnitIsUnit("target", "player") then
-        self.ssPending = { name = UnitName("target"), t = GetTime() }
-        self.soulUsedAt = GetTime()
-        UseBagItem(bag, slot)
-        -- never leave a target cursor hanging that could be clicked onto yourself
-        if SpellIsTargeting() then SpellStopTargeting() end
+      -- use it on the player picked in the drop-down.
+      -- Only group members other than yourself can ever be chosen.
+      local name = M.cdb.soulTarget
+      if not name or name == "" then
+        WF:Print("Pick a player with the Soulstone arrow first.")
+        return
+      end
+      local unit = FindGroupUnit(name)
+      if not unit then
+        WF:Print(name .. " is not in your group.")
+      elseif not UnitIsConnected(unit) or UnitIsDeadOrGhost(unit) then
+        WF:Print(name .. " must be online and alive to be soulstoned.")
       else
-        -- safety: never falls back to yourself
-        WF:Print("Target a friendly player other than yourself first.")
+        local hadTarget = UnitExists("target")
+        local sameTarget = hadTarget and UnitIsUnit("target", unit)
+        if not sameTarget then TargetUnit(unit) end
+        if UnitIsUnit("target", unit) and not UnitIsUnit("target", "player") then
+          self.ssPending = { name = name, t = GetTime() }
+          self.soulUsedAt = GetTime()
+          UseBagItem(bag, slot)
+        end
+        -- answer / cancel a pending target cursor, never onto yourself
+        if SpellIsTargeting() then
+          if UnitIsUnit(unit, "player") then SpellStopTargeting() else SpellTargetUnit(unit) end
+        end
+        if not sameTarget then
+          if hadTarget then TargetLastTarget() else ClearTarget() end
+        end
       end
     elseif action.plain then
       UseBagItem(bag, slot)
@@ -704,22 +753,36 @@ function M:SoulCooldownLeft()
 end
 
 function M:TrackSoulstone()
-  local r = self.res and self.res[2]   -- from the shared two-second bag scan
+  local r = self.res and self.res[2]   -- from the shared bag scan
   if not r then return end
 
-  if r.count > 0 then
-    if r.cd > 0 then
-      self.cdb.soulEnd = time() + r.cd
-    else
+  -- one stone fewer right after a use: the cast went through
+  local used = self.lastSoulCount and r.count < self.lastSoulCount
+               and self.soulUsedAt and GetTime() - self.soulUsedAt < SOUL_USE_SECS
+
+  if r.count > 0 and r.cd > 0 then
+    self.cdb.soulEnd = time() + r.cd
+    self.soulClearAt = nil
+  elseif used then
+    self.cdb.soulEnd = time() + SOUL_CD
+    self.soulClearAt = nil
+  elseif r.count > 0 then
+    -- the bag change can arrive just before the item's cooldown does, so "no
+    -- cooldown" has to hold for a moment before it is believed
+    if not self.soulClearAt then
+      self.soulClearAt = GetTime() + 1.5
+    elseif GetTime() >= self.soulClearAt then
       self.cdb.soulEnd = nil
     end
-  elseif self.lastSoulCount and self.lastSoulCount > 0
-         and self.soulUsedAt and GetTime() - self.soulUsedAt < SOUL_USE_SECS then
-    self.cdb.soulEnd = time() + SOUL_CD
-    self.soulUsedAt = nil
+  else
+    self.soulClearAt = nil
   end
 
   self.lastSoulCount = r.count
+  if used then
+    self.soulUsedAt = nil
+    self:AnnounceSoulstone()
+  end
 end
 
 ----------------------------------------------------------------------
@@ -810,7 +873,7 @@ function M:BuildSoulPrompt()
   f.useBtn:SetScript("OnClick", function()
     local d = STONES[2]
     M:RunAction({ kind = "use", match = d.match, names = d.names,
-                  soul = true, toSelected = true })
+                  soul = true })
   end)
 
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
@@ -1125,7 +1188,7 @@ function M:UpdateStatusIcons(active)
     local fx = STONE_FX[k]
     if fx.buff and active[fx.buff] then now[fx.key] = active[fx.buff] end
   end
-  local weapons = self.weapons or {}   -- from the two-second scan
+  local weapons = self.weapons or {}   -- from the bag scan
   for key, a in pairs(weapons) do now[key] = a end
 
   local last = self.cdb.lastStone
@@ -1181,7 +1244,7 @@ function M:UpdateStatusIcons(active)
   end
 
   -- Soul Shards in your bags (green when you have any, red when you have none)
-  local sr = self.shardRes or { count = 0, slots = 0 }   -- from the two-second bag scan
+  local sr = self.shardRes or { count = 0, slots = 0 }   -- from the bag scan
   local shards, shardSlots, shardTex = sr.count, sr.slots or 0, sr.tex
   if shards == 0 and UnitLevel("player") < 10 then
     WF:SetStatusIconShown(self.indShard, false)
@@ -1204,14 +1267,25 @@ end
 ----------------------------------------------------------------------
 -- refresh
 ----------------------------------------------------------------------
--- Shared data is scanned on a schedule and cached; building and drawing only
--- read the caches.
---   once a second at most : player buffs (and the pet / icon updates)
+-- Shared data is scanned and cached; building and drawing only read the
+-- caches. Game events mark the caches as out of date, and the next update (at
+-- most 0.2 seconds later) rescans them. Without an event they are still
+-- rescanned now and then:
+--   once a second         : player buffs
 --   once every 2 seconds  : bags (stones, shards, custom items) and the weapon
 ----------------------------------------------------------------------
 function M:GetActive()
   if WF:Due(self, "tBuff", 1) or not self.activeCache then
     self.activeCache = self:ScanBuffs()
+  else
+    -- count down between scans
+    local now = GetTime()
+    for _, a in pairs(self.activeCache) do
+      if a.endsAt then
+        a.left = a.endsAt - now
+        if a.left < 0 then a.left = 0 end
+      end
+    end
   end
   return self.activeCache
 end
@@ -1237,13 +1311,15 @@ function M:ScanSlow()
   for i = 1, table.getn(items) do self.cres[i] = r[nStones + i] end
   self.shardRes = r[shardIdx]
 
-  self.costCache = nil   -- spell costs are re-read with the bag scan
+  -- spell costs are re-read every two seconds at most, however often the bags
+  -- change
+  if WF:Due(self, "tCost", 2) then self.costCache = nil end
   self.weapons = self:ScanWeaponStones()
   self:TrackSoulstone()
 end
 
 -- mana cost of a spell, read from its spellbook tooltip (1.12 has no cost
--- API). Cached until the next two-second bag scan.
+-- API). Cached for about two seconds.
 function M:CostOf(spell)
   self.costCache = self.costCache or {}
   local c = self.costCache[spell]
@@ -1274,9 +1350,9 @@ end
 function M:OutOfMana(spell)
   if not spell or not WF:GetSpellIndex(spell) then return false end
 
-  -- answers are cached for a second, so the API is not called every redraw
+  -- one answer per spell per update, however many lines ask
   local now = GetTime()
-  if not self.oomAt or now - self.oomAt >= 1 then
+  if self.oomAt ~= now then
     self.oomCache = {}
     self.oomAt = now
   end
@@ -1401,7 +1477,8 @@ function M:Build(active)
 
     ------------------------------------------------------------------
     -- stones whose buff is tracked while the click actions stay available
-    -- (Voidstone / Felstone): left-click creates, right-click uses
+    -- (Voidstone / Felstone): a click uses the item in your bags; without
+    -- one, left-click creates it
     ------------------------------------------------------------------
     if d.splitClick then
       local status
@@ -1428,13 +1505,15 @@ function M:Build(active)
       local action = nil
       local rightAction = nil
       local tip = d.label
-      if createName then
+      if r.count > 0 then
+        if r.cd <= 0 then
+          action = { kind = "use", match = d.match, names = d.names, plain = d.plainUse }
+          rightAction = action   -- both buttons do the same
+          tip = "Click to use"
+        end
+      elseif createName then
         action = { kind = "cast", spell = createName }
         tip = "Click to create: " .. createName
-      end
-      if r.count > 0 and r.cd <= 0 then
-        rightAction = { kind = "use", match = d.match, names = d.names, plain = d.plainUse }
-        tip = tip .. "\nRight-click to use"
       end
 
       Add(d.label, status, tex, action, tip .. rightTip, nil, rightSpell, nil, rightAction)
@@ -1460,13 +1539,12 @@ function M:Build(active)
         if d.use then
           action = { kind = "use", match = d.match, names = d.names, soul = d.soul }
           if d.soul then
-            rightAction = { kind = "use", match = d.match, names = d.names,
-                            soul = true, toSelected = true }
+            rightAction = action   -- both buttons do the same
             local sel = M.cdb.soulTarget
             if sel and sel ~= "" then
-              tip = "Click to use on your friendly target\nRight-click to use on " .. sel
+              tip = "Click to use on " .. sel
             else
-              tip = "Click to use on your friendly target\nRight-click: pick a player with the arrow first"
+              tip = "Pick a player with the arrow, then click to use it on them"
             end
           else
             tip = "Click to use"
@@ -1706,20 +1784,26 @@ end
 function M:Scan()
   if not self.frame then return end
 
-  -- bags and weapon: every two seconds (and the first time)
+  -- bags and weapon: when they changed, else every two seconds
+  if self.bagsDirty then
+    self.bagsDirty = nil
+    self.tSlow = nil
+  end
   if WF:Due(self, "tSlow", 2) or not self.res then
     self:ScanSlow()
   end
 
-  -- buffs: at most once a second, shared with everything else that needs them
+  -- buffs: when they changed, else once a second; shared with everything else
+  -- that needs them
+  if self.aurasDirty then
+    self.aurasDirty = nil
+    self.tBuff = nil
+  end
   local active = self:GetActive()
   self:Build(active)
   self:CheckSoulReady()   -- Soulstone cooldown ran out? sound + reminder window
 
-  -- header icons (pet, demon, buffs, shards): at most once a second
-  if WF:Due(self, "tIcons", 1) then
-    self:UpdateStatusIcons(active)
-  end
+  self:UpdateStatusIcons(active)   -- header icons (pet, demon, buffs, shards)
 end
 
 -- scan what is due, then draw if the window is showing this module
@@ -1742,6 +1826,7 @@ function M:OnLoad()
   if not self.db.items then self.db.items = {} end
   if not self.db.cbuffs then self.db.cbuffs = {} end
   if not self.db.pin then self.db.pin = {} end   -- key -> true (main list) / false (extras)
+  if self.db.ssLine == SS_OLD_DEFAULT then self.db.ssLine = nil end
   -- these used to be shared by every character; they are per character now
   self.db.soulEnd, self.db.soulTarget = nil, nil
   self.db.lastDemon, self.db.lastStone = nil, nil
@@ -1750,6 +1835,7 @@ function M:OnLoad()
   -- hidden tooltip used to read buff names (1.12 has no buff-name API)
   self.tip = CreateFrame("GameTooltip", "WarlockFamiliarBuffTip", nil, "GameTooltipTemplate")
   self.tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+  self:HookCasts()
 
   -- status icons in the core window header, in this order
   self.indDA = WF:CreateStatusIcon("Demon Armor")
@@ -1950,7 +2036,7 @@ function M:OptionsSoulstone(parent, y)
   help:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
   help:SetWidth(256)
   help:SetJustifyH("LEFT")
-  help:SetText("Placeholders: %t = target's name, %s = server time now, %r = server time the Soulstone is ready again (30 minutes later)")
+  help:SetText("%t = target, %m = minutes until the next Soulstone, %s = server time now, %r = server time it is ready")
   y = y + 40
 
   local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
@@ -1970,7 +2056,7 @@ function M:OptionsSoulstone(parent, y)
   end)
   WF:AddButton(parent, 102, y, 80, "Test /say", function()
     local line = box:GetText()
-    if line and line ~= "" then SendChatMessage(FillSoulText(line, "Testname"), "SAY") end
+    if line and line ~= "" then SendChatMessage(FillSoulText(line, "Testname", SS_COOLDOWN_MIN), "SAY") end
   end)
   y = y + 30
   return y
@@ -1983,10 +2069,16 @@ function M:OptionsAnnounce(parent, y)
   y = WF:AddCheck(parent, y, "Announce Ritual of Souls in /say",
     function() return M.db.rosAnnounce ~= false end,
     function(on) M.db.rosAnnounce = on end)
+  y = WF:AddCheck(parent, y, "Announce it in /raid (or /party) too",
+    function() return M.db.rosRaid ~= false end,
+    function(on) M.db.rosRaid = on end)
+  y = WF:AddCheck(parent, y, "Announce its cooldown in /raid (or /party)",
+    function() return M.db.rosCdAnnounce ~= false end,
+    function(on) M.db.rosCdAnnounce = on end)
 
   local rosLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   rosLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -(y + 4))
-  rosLabel:SetText("Message in /say when the cast starts:")
+  rosLabel:SetText("Message when the cast starts:")
   y = y + 22
 
   local rosBox = WF:AddEditBox(parent, 20, y, 256)
@@ -2222,68 +2314,140 @@ function M:OnEnable()
   self:Refresh()
 end
 
--- Says the configured line in /say when you start casting Ritual of Souls.
+-- Says the configured line in /say and /raid (or /party) when you start casting Ritual of Souls.
 -- A restarted cast within 10 seconds is not announced a second time.
 function M:AnnounceRitual()
-  if self.db.rosAnnounce == false then return end
+  local doSay = self.db.rosAnnounce ~= false
+  local doRaid = self.db.rosRaid ~= false
+  if not doSay and not doRaid then return end
 
   local line = self.db.rosLine
   if line == nil then line = ROS_DEFAULT_LINE end
   if line == "" then return end
 
   if not WF:Due(self, "tRos", 10) then return end
-  SendChatMessage(line, "SAY")
+  if doSay then SendChatMessage(line, "SAY") end
+  if doRaid then WF:SendGroup(line) end
 end
 
--- A Soulstone cast started: /say and /raid (or /party when not in a raid) with
--- the target, the server time and when the stone is ready again. The target is
--- the player a click here aimed at, else your friendly player target.
+-- /raid (or /party) line when Ritual of Souls is tried on cooldown; without a
+-- group the line is only printed for you.
+local ROS_CD_REPEAT = 5   -- seconds between two of these lines
+
+function M:AnnounceRitualCooldown(left)
+  if self.db.rosCdAnnounce == false then return end
+  if not WF:Due(self, "tRosCd", ROS_CD_REPEAT) then return end
+  local text = ROS_SPELL .. " is on cooldown: " .. WF.FormatTime(left) .. " left."
+  if not WF:SendGroup(text) then WF:Print(text) end
+end
+
+-- The game's "not ready yet" error does not say which spell it is about, so the
+-- cast functions are watched instead. isRitual() is only asked while the ritual
+-- is on cooldown, which is read BEFORE the cast: a cast that works is silent.
+local function CheckRitualTry(isRitual)
+  if not M.running then return end
+  local left = WF:GetSpellCooldownLeft(ROS_SPELL)
+  if left > 0 and isRitual() then M:AnnounceRitualCooldown(left) end
+end
+
+function M:HookCasts()
+  if self.castsHooked then return end
+  self.castsHooked = true
+
+  local castSpell = CastSpell
+  CastSpell = function(id, book)
+    CheckRitualTry(function() return GetSpellName(id, book) == ROS_SPELL end)
+    return castSpell(id, book)
+  end
+
+  local castByName = CastSpellByName
+  CastSpellByName = function(name, onSelf)
+    CheckRitualTry(function()
+      -- the name may carry a rank: "Ritual of Souls(Rank 1)"
+      local base = string.gsub(name or "", "%s*%(.*$", "")
+      return string.lower(base) == string.lower(ROS_SPELL)
+    end)
+    return castByName(name, onSelf)
+  end
+
+  local useAction = UseAction
+  UseAction = function(slot, checkCursor, onSelf)
+    CheckRitualTry(function()
+      if GetActionText(slot) then return false end   -- a macro: its cast is seen above
+      M.tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+      M.tip:SetAction(slot)
+      local fs = getglobal("WarlockFamiliarBuffTipTextLeft1")
+      return fs and fs:GetText() == ROS_SPELL
+    end)
+    return useAction(slot, checkCursor, onSelf)
+  end
+end
+
+-- A Soulstone cast started: remember who it is for. That is the player a click
+-- here aimed at, else (stone used straight from the bags) your friendly target.
+function M:NoteSoulstoneCast()
+  local now = GetTime()
+  self.soulUsedAt = now
+  local p = self.ssPending
+  if p and now - p.t < 8 then
+    p.t = now
+  elseif UnitExists("target") and UnitIsPlayer("target") and UnitIsFriend("player", "target")
+         and not UnitIsUnit("target", "player") then
+    self.ssPending = { name = UnitName("target"), t = now }
+  else
+    self.ssPending = nil
+  end
+end
+
+-- A Soulstone was used up (an interrupted cast never gets here): /say and /raid
+-- (or /party when not in a raid) with the target, the minutes until the next
+-- one and the server time.
 function M:AnnounceSoulstone()
+  local p = self.ssPending
+  self.ssPending = nil
   local doSay = self.db.ssSay ~= false
   local doRaid = self.db.ssRaid ~= false
   if not doSay and not doRaid then return end
 
-  local name
-  local p = self.ssPending
-  if p and GetTime() - p.t < 8 then
-    name = p.name
-  elseif UnitExists("target") and UnitIsPlayer("target") and UnitIsFriend("player", "target")
-         and not UnitIsUnit("target", "player") then
-    name = UnitName("target")
-  end
-  self.ssPending = nil
-  if not name then return end   -- no valid player target: say nothing
-
-  if not WF:Due(self, "tSS", 5) then return end
+  -- no valid player target: say nothing
+  if not p or GetTime() - p.t >= SOUL_USE_SECS then return end
 
   local line = self.db.ssLine
   if line == nil then line = SS_DEFAULT_LINE end
   if line == "" then return end
-  local text = FillSoulText(line, name)
+  local text = FillSoulText(line, p.name, math.ceil(self:SoulCooldownLeft() / 60))
 
   if doSay then SendChatMessage(text, "SAY") end
-  if doRaid then
-    if GetNumRaidMembers() > 0 then
-      SendChatMessage(text, "RAID")
-    elseif GetNumPartyMembers() > 0 then
-      SendChatMessage(text, "PARTY")
-    end
-  end
+  if doRaid then WF:SendGroup(text) end
 end
 
 function M:OnEvent(event, a1, a2)
-  if event == "PLAYER_AURAS_CHANGED" then
+  if event == "BAG_UPDATE" or event == "BAG_UPDATE_COOLDOWN" then
+    self.bagsDirty = true    -- rescanned on the next update
+  elseif event == "UNIT_INVENTORY_CHANGED" then
+    if a1 == "player" then self.bagsDirty = true end   -- weapon stones
+  elseif event == "PLAYER_AURAS_CHANGED" then
     -- look for a freshly applied sacrifice buff (only while none is known to
     -- be active). The buff scan behind this is limited to once a second.
     if self.sacWas ~= true then
       self:DetectSacrifice()
     end
+    self.aurasDirty = true   -- rescanned on the next update
+  elseif event == "UI_ERROR_MESSAGE" then
+    self:RaidCastFailed(a1)
+  elseif event == "SPELLCAST_FAILED" then
+    self:RaidCastFailed()
+  elseif event == "SPELLCAST_STOP" or event == "SPELLCAST_INTERRUPTED" then
+    self.castUntil = nil
+  elseif event == "SPELLCAST_DELAYED" then
+    if self.castUntil then self.castUntil = self.castUntil + (a1 or 0) / 1000 end
   elseif event == "SPELLCAST_START" then
+    -- a2 = cast time in milliseconds; the end is normally reported by an event
+    self.castUntil = GetTime() + (a2 or 0) / 1000 + 0.5
     if a1 == ROS_SPELL then
       self:AnnounceRitual()
     elseif a1 == SS_CAST then
-      self.soulUsedAt = GetTime()
-      self:AnnounceSoulstone()
+      self:NoteSoulstoneCast()
     end
   elseif event == "SPELLCAST_CHANNEL_START" then
     if a2 == ROS_SPELL then
@@ -2301,6 +2465,8 @@ function M:OnDisable()
   if self.promptFrame then self.promptFrame:Hide() end
   self.sacWas = nil
   self.prevStone = nil
+  self.castUntil = nil
+  self.raidCast = nil
   if self.indDA then
     WF:SetStatusIconShown(self.indDA, false)
     WF:SetStatusIconShown(self.indHS, false)
@@ -2319,7 +2485,7 @@ function M:OnUpdate()
     end
   end
 
-  -- scan what is due (buffs every second, bags every two) and rebuild the
+  -- scan what changed or is due and rebuild the
   -- cached lines: this also updates the header status icons and their click
   -- actions, even while the window shows another module
   self:Refresh()

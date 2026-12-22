@@ -25,7 +25,7 @@
       short    = "Mine",        -- label of the module button
       minLevel = 1,             -- module stays off below this level
       events   = { "BAG_UPDATE" },  -- events delivered to M:OnEvent
-      interval = 0.5,           -- seconds between M:OnUpdate calls (minimum 0.5)
+      interval = 0.2,           -- seconds between M:OnUpdate calls (default and minimum 0.2)
     })
     function M:OnLoad()
       -- build the UI once. This returns the module's CONTENT frame (a child
@@ -50,9 +50,10 @@
     -- if the content height changes later, call:
     WF:SetModuleHeight(self, newHeight)
 
-    -- API monitoring (buff / bag / spell scans) is rate limited: use
-    -- WF:Due(owner, key, seconds) and cache the results. Time-critical data
-    -- (buffs) at most once a second, the rest at most once every two seconds.
+    -- The UI refreshes five times a second. Cheap readings (mana, cooldowns,
+    -- range) can be taken every time. Expensive scans (bags, buff tooltips)
+    -- are cached: set a "dirty" flag from the matching game event, rescan on
+    -- the next update, and use WF:Due(owner, key, seconds) as a slow fallback.
 
     -- to keep the window from collapsing for a combat that should not count
     -- (it ends with the combat, or after the given seconds):
@@ -103,6 +104,19 @@ end
 ----------------------------------------------------------------------
 function WF:Print(msg)
   DEFAULT_CHAT_FRAME:AddMessage("|cff9370dbWarlockFamiliar:|r " .. msg)
+end
+
+-- sends `text` to /raid, or to /party when not in a raid. Returns false (and
+-- sends nothing) without a group.
+function WF:SendGroup(text)
+  if GetNumRaidMembers() > 0 then
+    SendChatMessage(text, "RAID")
+  elseif GetNumPartyMembers() > 0 then
+    SendChatMessage(text, "PARTY")
+  else
+    return false
+  end
+  return true
 end
 
 function WF.FormatTime(sec)
@@ -1088,13 +1102,14 @@ ev:SetScript("OnEvent", function()
   end
 end)
 
+local UI_INTERVAL = 0.2   -- seconds: five UI updates a second
+
 updater:SetScript("OnUpdate", function()
   local elapsed = arg1
 
-  -- twice a second at most: a combat exemption ran out? if combat is still
-  -- on, collapse now
+  -- a combat exemption ran out? if combat is still on, collapse now
   WF.tickAcc = (WF.tickAcc or 0) + elapsed
-  if WF.tickAcc >= 0.5 then
+  if WF.tickAcc >= UI_INTERVAL then
     WF.tickAcc = 0
     if WF.exemptUntil and GetTime() >= WF.exemptUntil then
       WF.exemptUntil = nil
@@ -1106,12 +1121,12 @@ updater:SetScript("OnUpdate", function()
     local mod = WF.modules[WF.order[i]]
     if mod.running and mod.OnUpdate then
       mod.acc = (mod.acc or 0) + elapsed
-      -- UI checks never run more often than every half second, whatever
-      -- the module asks for (API scans have their own, slower limits)
-      local interval = mod.interval or 0.5
-      if interval < 0.5 then interval = 0.5 end
+      local interval = mod.interval or UI_INTERVAL
+      if interval < UI_INTERVAL then interval = UI_INTERVAL end
       if mod.acc >= interval then
-        mod.acc = 0
+        -- keep the remainder, so the rate does not drop below the interval;
+        -- after a long frame, missed updates are skipped, not replayed
+        mod.acc = math.mod(mod.acc, interval)
         mod:OnUpdate()
       end
     end
