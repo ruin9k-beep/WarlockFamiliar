@@ -1980,19 +1980,11 @@ function M:OnLoad()
   f:SetScript("OnShow", function() M:Draw() end)   -- cache only: no scanning
 end
 
--- Controls for the Options panel: the /wf buffs commands.
-function M:OptionsTabs()
-  return {
-    { name = "Buffs",    build = function(p, y) return M:OptionsTracking(p, y) end },
-    { name = "Announce", build = function(p, y) return M:OptionsAnnounce(p, y) end },
-  }
-end
-
--- Buffs tab: the list and custom tracking
-function M:OptionsTracking(parent, y)
-  y = WF:AddHeading(parent, y, "Tracking")
+-- Options panel, Buffs page: the list and the Soulstone reminder
+function M:OptionsBuild(page, y)
+  local s = WF:AddSection(page, y, "Buff list")
   -- /wf buffs more
-  y = WF:AddCheck(parent, y, "Show the extra lines  (/wf buffs more)",
+  s:Check("Show the extra lines", "Same as the Show extras button and /wf buffs more",
     function() return M.db.showMore end,
     function(on)
       M.db.showMore = on
@@ -2000,48 +1992,35 @@ function M:OptionsTracking(parent, y)
     end)
 
   -- /wf buffs item <name> | buff <name> | remove <name> | list
-  local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  label:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
-  label:SetText("Track a custom item or buff (type its exact name):")
-  y = y + 22
+  s:Text("Track something else (type its exact name):")
+  local box = s:Edit()
 
-  local box = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
-  y = y + 28
-
-  local function Run(sub)
+  local function Run(sub, needsName)
     if not M.running then
       WF:Print("Buff Manager is not active.")
       return
     end
     local text = box:GetText() or ""
-    if text == "" then
+    if needsName and text == "" then
       WF:Print("Type a name in the box first.")
       return
     end
-    M:OnSlash(sub .. " " .. text)
+    if needsName then sub = sub .. " " .. text end
+    M:OnSlash(sub)
   end
 
-  y = WF:AddButtonRow(parent, y, {
-    { "Item", function() Run("item") end },
-    { "Buff", function() Run("buff") end },
-    { "Remove", function() Run("remove") end },
-    { "List", function()
-      if not M.running then
-        WF:Print("Buff Manager is not active.")
-        return
-      end
-      M:OnSlash("list")
-    end },
+  s:Buttons({
+    { "Add item", function() Run("item", true) end, "Track an item in your bags. It is listed under the extras" },
+    { "Add buff", function() Run("buff", true) end, "Track a buff on you. It is listed under the extras" },
+    { "Remove", function() Run("remove", true) end, "Stop tracking the item or buff with this name" },
+    { "List", function() Run("list") end, "Print what you have added in chat" },
   })
-  return M:OptionsReminder(parent, y + 4)
-end
+  y = s:Close()
 
--- Soulstone ready reminder (on the Buffs tab): a master switch plus the
--- window and sound switches
-function M:OptionsReminder(parent, y)
-  y = WF:AddHeading(parent, y, "Soulstone ready reminder")
-  y = WF:AddCheck(parent, y, "Enable the reminder",
-    function() return M.db.soulRemind ~= false end,
+  s = WF:AddSection(page, y, "Soulstone ready reminder")
+  local function RemindOn() return M.db.soulRemind ~= false end
+  s:Check("Remind me", "When the Soulstone cooldown ends",
+    RemindOn,
     function(on)
       M.db.soulRemind = on
       if not on then
@@ -2050,105 +2029,41 @@ function M:OptionsReminder(parent, y)
         M:UpdateSoulPrompt()
       end
     end)
-  y = WF:AddCheck(parent, y, "Show the reminder window (groups only)",
+  s:Check("Show a window", "Only while you are in a group",
     function() return M.db.soulPrompt ~= false end,
-    function(on) M.db.soulPrompt = on end)
-  y = WF:AddCheck(parent, y, "Play a sound when it is ready",
+    function(on) M.db.soulPrompt = on end,
+    RemindOn)
+  s:Check("Play a sound", nil,
     function() return M.db.soulSound ~= false end,
-    function(on) M.db.soulSound = on end)
-  return WF:AddButtonRow(parent, y, {
+    function(on) M.db.soulSound = on end,
+    RemindOn)
+  s:Buttons({
     { "Test reminder", function()
       PlaySound(PROMPT_SOUND)
       M.soulPrompt = true
       M.soulPromptTest = true
       M:UpdateSoulPrompt()
-    end },
-  }, 2)
+    end, "Show the window and play the sound now" },
+  })
+  return s:Close()
 end
 
--- Soulstone tab: the chat announcement when a Soulstone is cast on a player
-function M:OptionsSoulstone(parent, y)
-  y = WF:AddHeading(parent, y, "Soulstone announcement")
-
-  y = WF:AddCheck(parent, y, "Announce in /say",
-    function() return M.db.ssSay ~= false end,
-    function(on) M.db.ssSay = on end)
-  y = WF:AddCheck(parent, y, "Announce in /raid (or /party)",
-    function() return M.db.ssRaid ~= false end,
-    function(on) M.db.ssRaid = on end)
-  y = WF:AddCheck(parent, y, "Click on cooldown: tell /raid (or /party)",
-    function() return M.db.ssCdAnnounce ~= false end,
-    function(on) M.db.ssCdAnnounce = on end)
-
-  local help = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  help:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
-  help:SetWidth(WF.CONTENT_W)
-  help:SetJustifyH("LEFT")
-  help:SetText("%t = target, %m = minutes until the next Soulstone, %s = server time now, %r = server time it is ready")
-  y = y + 40
-
-  local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  label:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
-  label:SetText("Message:")
-  y = y + 22
-
-  local box = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
-  box:SetMaxLetters(200)
-  box:SetText(M.db.ssLine or SS_DEFAULT_LINE)
-  box:SetScript("OnTextChanged", function() M.db.ssLine = this:GetText() end)
-  y = y + 28
-
-  return WF:AddButtonRow(parent, y, {
-    { "Reset", function()
-      M.db.ssLine = nil
-      box:SetText(SS_DEFAULT_LINE)
-    end },
-    { "Test /say", function()
-      local line = box:GetText()
-      if line and line ~= "" then SendChatMessage(FillSoulText(line, "Testname", SS_COOLDOWN_MIN), "SAY") end
-    end },
-  })
-end
-
--- Announce tab: what is said when you start a ritual
-function M:OptionsAnnounce(parent, y)
-  y = WF:AddHeading(parent, y, "Ritual of Souls")
-
-  y = WF:AddCheck(parent, y, "Announce Ritual of Souls in /say",
-    function() return M.db.rosAnnounce ~= false end,
-    function(on) M.db.rosAnnounce = on end)
-  y = WF:AddCheck(parent, y, "Announce it in /raid (or /party) too",
-    function() return M.db.rosRaid ~= false end,
-    function(on) M.db.rosRaid = on end)
-  y = WF:AddCheck(parent, y, "Announce its cooldown in /raid (or /party)",
-    function() return M.db.rosCdAnnounce ~= false end,
-    function(on) M.db.rosCdAnnounce = on end)
-
-  local rosLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  rosLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -(y + 4))
-  rosLabel:SetText("Message when the cast starts:")
-  y = y + 22
-
-  local rosBox = WF:AddEditBox(parent, WF.EDIT_X, y, WF.EDIT_W)
-  rosBox:SetMaxLetters(200)
-  rosBox:SetText(M.db.rosLine or ROS_DEFAULT_LINE)
-  -- the line is saved as you type
-  rosBox:SetScript("OnTextChanged", function() M.db.rosLine = this:GetText() end)
-  y = y + 28
-
-  y = WF:AddButtonRow(parent, y, {
-    { "Reset", function()
-      M.db.rosLine = nil
-      rosBox:SetText(ROS_DEFAULT_LINE)
-    end },
-    { "Test", function()
-      local line = rosBox:GetText()
-      if line and line ~= "" then SendChatMessage(line, "SAY") end
-    end },
-  })
-
-  -- the Soulstone announcement lives on the same tab
-  return M:OptionsSoulstone(parent, y + 4)
+-- Options panel, Announce page: this module's rows and messages
+function M:OptionsAnnounce()
+  return {
+    { label = "Soulstone", say = "ssSay", raid = "ssRaid", cd = "ssCdAnnounce",
+      lines = {
+        { label = "Soulstone", key = "ssLine", default = SS_DEFAULT_LINE,
+          help = "%t = target, %m = minutes until the next one,\n%s = server time, %r = server time it is ready",
+          fill = function(line) return FillSoulText(line, "Friend", SS_COOLDOWN_MIN) end },
+      } },
+    { label = "Ritual of Souls", say = "rosAnnounce", raid = "rosRaid", cd = "rosCdAnnounce",
+      lines = {
+        { label = "Ritual of Souls", key = "rosLine", default = ROS_DEFAULT_LINE,
+          help = "Said when the cast starts.",
+          fill = function(line) return line end },
+      } },
+  }
 end
 
 -- A header status icon behaves like the matching line in the list: the same
