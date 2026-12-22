@@ -40,7 +40,7 @@ local SAC_BUFFS = {
   { buff = "Fel Energy",      from = "Felhunter" },
 }
 
-local ROW_TOP = 40    -- y offset of the first row, inside the module content area
+local ROW_TOP = 42    -- y offset of the first row, inside the module content area
 local ROW_STEP = 34
 
 local M = WF:RegisterModule("pets", {
@@ -275,9 +275,9 @@ end
 -- builds one clickable spell row; `index` is its 1-based position
 local function MakeRow(parent, index, label, spell, tip)
   local row = CreateFrame("Button", nil, parent)
-  row:SetWidth(230)
+  row:SetWidth(WF.CONTENT_W)
   row:SetHeight(30)
-  row:SetPoint("TOPLEFT", parent, "TOPLEFT", 35, -ROW_TOP - (index - 1) * ROW_STEP)
+  row:SetPoint("TOPLEFT", parent, "TOPLEFT", WF.PAD, -ROW_TOP - (index - 1) * ROW_STEP)
   row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
 
   row.icon = row:CreateTexture(nil, "ARTWORK")
@@ -320,17 +320,17 @@ function M:OnLoad()
   end
 
   local count = table.getn(PETS)
-  local f = WF:CreateWindow(self, 0, ROW_TOP + (count + 1) * ROW_STEP + 20)
+  local f = WF:CreateWindow(self, 0, ROW_TOP + (count + 1) * ROW_STEP - 4 + WF.PAD)   -- the last row has no gap below it
 
   -- hidden tooltip used to read buff names (1.12 has no buff-name API)
   self.tip = CreateFrame("GameTooltip", "WarlockFamiliarPetTip", nil, "GameTooltipTemplate")
   self.tip:SetOwner(WorldFrame, "ANCHOR_NONE")
 
   self.petText = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  self.petText:SetPoint("TOP", f, "TOP", 0, -4)
+  self.petText:SetPoint("TOP", f, "TOP", 0, -WF.TOP)
 
   self.sacText = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-  self.sacText:SetPoint("TOP", f, "TOP", 0, -20)
+  self.sacText:SetPoint("TOP", f, "TOP", 0, -(WF.TOP + 16))
 
   for i = 1, count do
     local p = PETS[i]
