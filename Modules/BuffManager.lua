@@ -454,19 +454,24 @@ local function GroupUnits()
   return units
 end
 
--- sorted names of the other players in your group (never yourself)
+-- sorted names of the other players in your group (never yourself), and the
+-- class token of each by name
 local function GroupNames()
-  local names = {}
+  local names, classes = {}, {}
   local units = GroupUnits()
   for i = 1, table.getn(units) do
     local u = units[i]
     if not UnitIsUnit(u, "player") then
       local n = UnitName(u)
-      if n then table.insert(names, n) end
+      if n then
+        table.insert(names, n)
+        local _, class = UnitClass(u)
+        classes[n] = class
+      end
     end
   end
   table.sort(names)
-  return names
+  return names, classes
 end
 
 -- the unit id of a group member by name (never yourself), or nil
@@ -1747,13 +1752,15 @@ function M:SoulMenuInit()
   info.func = M.SoulMenuPick
   UIDropDownMenu_AddButton(info)
 
-  local names = GroupNames()
+  local names, classes = GroupNames()
   for i = 1, table.getn(names) do
     local item = {}
     item.text = names[i]
     item.value = names[i]
     item.checked = (names[i] == self.cdb.soulTarget)
     item.func = M.SoulMenuPick
+    item.icon, item.tCoordLeft, item.tCoordRight, item.tCoordTop, item.tCoordBottom =
+      WF:ClassIcon(classes[names[i]])
     UIDropDownMenu_AddButton(item)
   end
 end
