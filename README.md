@@ -14,3 +14,7 @@ Copy the files into `Interface/AddOns/WarlockFamiliar/` and restart the game.
 ## Commands
 
 `/wf` shows the window and opens the options. `/wf show|hide|toggle`, `/wf <module>`, `/wf enable|disable <module>`.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free to use, change and share for noncommercial purposes. Selling it is not allowed.
