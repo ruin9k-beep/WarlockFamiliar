@@ -873,6 +873,14 @@ function M:Draw()
       else
         row.name:SetTextColor(1, 0.82, 0)
       end
+      local tex, left, right, top, bottom = WF:ClassIcon(m.class)
+      if tex then
+        row.icon:SetTexture(tex)
+        row.icon:SetTexCoord(left, right, top, bottom)
+        row.icon:Show()
+      else
+        row.icon:Hide()
+      end
       row.name:SetText(Short(m.name, 12))
       local zone = m.zone
       if zone == "" then zone = "Elsewhere" end
@@ -990,12 +998,18 @@ function M:OnLoad()
     row.sel:SetTexture(1, 1, 1, 0.12)
     row.sel:Hide()
 
+    -- class icon (the space stays empty while the class is unknown)
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetWidth(14)
+    row.icon:SetHeight(14)
+    row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
+
     row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.name:SetPoint("LEFT", row, "LEFT", 4, 0)
+    row.name:SetPoint("LEFT", row, "LEFT", 19, 0)
     row.name:SetJustifyH("LEFT")
 
     row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.zone:SetPoint("LEFT", row, "LEFT", 82, 0)
+    row.zone:SetPoint("LEFT", row, "LEFT", 95, 0)
     row.zone:SetJustifyH("LEFT")
     row.zone:SetTextColor(0.7, 0.7, 0.7)
 

@@ -299,6 +299,25 @@ function WF:Column(i, n, width)
   return self.PAD + (i - 1) * (w + self.GAP), w
 end
 
+-- class icons: one sheet of the game's own art, 4 icons per line. Keyed by the
+-- class token (UnitClass's second result), so it works in every language.
+local CLASS_SHEET = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"
+local CLASS_CELL = {   -- column, line
+  WARRIOR = { 0, 0 }, MAGE   = { 1, 0 }, ROGUE  = { 2, 0 }, DRUID   = { 3, 0 },
+  HUNTER  = { 0, 1 }, SHAMAN = { 1, 1 }, PRIEST = { 2, 1 }, WARLOCK = { 3, 1 },
+  PALADIN = { 0, 2 },
+}
+
+-- texture, left, right, top, bottom of a class icon; nil for an unknown class
+function WF:ClassIcon(class)
+  local cell = class and CLASS_CELL[class]
+  if not cell then return nil end
+  -- a bit is cut off each side: the neighbouring icons and the border
+  local size, trim = 0.25, 0.02
+  local x, y = cell[1] * size, cell[2] * size
+  return CLASS_SHEET, x + trim, x + size - trim, y + trim, y + size - trim
+end
+
 function WF:SetTooltip(frame, text)
   frame.tooltipText = text
   frame:SetScript("OnEnter", function()
